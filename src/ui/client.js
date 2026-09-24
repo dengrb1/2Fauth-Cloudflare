@@ -50,6 +50,7 @@ export const CLIENT_SCRIPT = String.raw`
   let dialogReturnFocus = null;
   let draggedEntryCard = null;
   let reorderQueue = Promise.resolve();
+  let searchTimer = null;
 
   const byId = (id) => document.getElementById(id);
   const value = (id) => byId(id).value;
@@ -80,9 +81,20 @@ export const CLIENT_SCRIPT = String.raw`
     element.className = error ? "error" : "muted";
   }
 
+  const TOAST_LIMIT = 3;
+
   function toast(message, error) {
+    const region = byId("toastRegion");
+    const existing = Array.from(region.children).find((item) => item.dataset.message === message && item.classList.contains("error") === !!error);
+    if (existing) {
+      existing.classList.remove("leaving");
+      armToastTimer(existing, error);
+      return;
+    }
+    while (region.querySelectorAll(".toast:not(.leaving)").length >= TOAST_LIMIT) dismissToast(region.querySelector(".toast:not(.leaving)"));
     const item = document.createElement("div");
     item.className = "toast" + (error ? " error" : "");
+    item.dataset.message = message;
     item.setAttribute("role", error ? "alert" : "status");
     const copy = document.createElement("div");
     copy.textContent = message;
@@ -90,10 +102,25 @@ export const CLIENT_SCRIPT = String.raw`
     close.type = "button";
     close.setAttribute("aria-label", t("close"));
     close.textContent = "×";
-    close.addEventListener("click", () => item.remove());
+    close.addEventListener("click", () => dismissToast(item));
+    item.addEventListener("mouseenter", () => clearTimeout(Number(item.dataset.timer)));
+    item.addEventListener("mouseleave", () => armToastTimer(item, error));
     item.append(copy, close);
-    byId("toastRegion").appendChild(item);
-    setTimeout(() => item.remove(), error ? 7000 : 4200);
+    region.appendChild(item);
+    armToastTimer(item, error);
+  }
+
+  function dismissToast(item) {
+    if (!item || item.classList.contains("leaving")) return;
+    clearTimeout(Number(item.dataset.timer));
+    item.classList.add("leaving");
+    setTimeout(() => item.remove(), 200);
+  }
+
+  function armToastTimer(item, error) {
+    clearTimeout(Number(item.dataset.timer));
+    const timer = setTimeout(() => dismissToast(item), error ? 7000 : 4200);
+    item.dataset.timer = String(timer);
   }
 
   function applyLanguage() {
@@ -300,7 +327,7 @@ export const CLIENT_SCRIPT = String.raw`
       groups = data.groups || [];
       const valid = new Set(entries.map((entry) => String(entry.id)));
       Object.keys(codeState).forEach((id) => { if (!valid.has(String(id))) delete codeState[id]; });
-      clearBrowserTotpVault();
+      Array.from(browserTotpKeys.keys()).forEach((id) => { if (!valid.has(String(id))) browserTotpKeys.delete(id); });
       hydrateGroupSelects();
       renderGroups();
       renderEntries();
@@ -372,13 +399,45 @@ export const CLIENT_SCRIPT = String.raw`
   function renderEntries() {
     const list = filteredEntries();
     byId("entryCount").textContent = list.length + " " + t("entriesCount");
+    const container = byId("entries");
     if (!list.length) {
       const filtered = !!value("search") || !!value("groupFilter") || !!value("statusFilter");
-      byId("entries").innerHTML = '<div class="empty-state"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 10h6M7 14h4M17 10h.01"/></svg><h3>' + esc(t(filtered ? "noResults" : "noEntries")) + "</h3><p>" + esc(t(filtered ? "noResultsDetail" : "noEntriesDetail")) + "</p></div>";
+      container.innerHTML = '<div class="empty-state"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 10h6M7 14h4M17 10h.01"/></svg><h3>' + esc(t(filtered ? "noResults" : "noEntries")) + "</h3><p>" + esc(t(filtered ? "noResultsDetail" : "noEntriesDetail")) + "</p></div>";
       return;
     }
-    byId("entries").innerHTML = list.map(entryCardHtml).join("");
+    const existing = new Map(Array.from(container.querySelectorAll(".entry-card[data-entry-id]"), (card) => [card.dataset.entryId, card]));
+    if (existing.size !== list.length) {
+      container.innerHTML = list.map(entryCardHtml).join("");
+      updateCodeTimers();
+      return;
+    }
+    const fragment = document.createDocumentFragment();
+    let unchanged = container.children.length === list.length;
+    list.forEach((entry, index) => {
+      const current = existing.get(String(entry.id));
+      const signature = entryCardSignature(entry);
+      if (current && current.dataset.signature === signature) {
+        if (container.children[index] !== current) unchanged = false;
+        fragment.appendChild(current);
+        return;
+      }
+      unchanged = false;
+      const fresh = document.createElement("template");
+      fresh.innerHTML = entryCardHtml(entry);
+      const card = fresh.content.firstElementChild;
+      card.dataset.signature = signature;
+      fragment.appendChild(card);
+    });
+    if (unchanged) return;
+    container.replaceChildren(fragment);
     updateCodeTimers();
+  }
+
+  function entryCardSignature(entry) {
+    return [
+      entry.label, entry.issuer, entry.otp_type, entry.group_id, entry.group_name, entry.group_color,
+      entry.username, entry.hotp_counter, entry.period, isEnabled(entry) ? "1" : "0"
+    ].join("|");
   }
 
   function entryCardHtml(entry) {
@@ -627,9 +686,12 @@ export const CLIENT_SCRIPT = String.raw`
     const codeElement = byId("c-" + entry.id);
     const caption = byId("x-" + entry.id);
     const progress = byId("p-" + entry.id);
-    if (codeElement) codeElement.textContent = enabled ? (state.code || "------") : "------";
-    if (caption) caption.textContent = !enabled ? t("disabled") : (entry.otp_type === "hotp" ? t("clickGenerate") : timing.expiresIn + " " + t("secondsLeft"));
-    if (progress) progress.style.width = (enabled ? timing.progress : 0) + "%";
+    const codeText = enabled ? (state.code || "------") : "------";
+    const captionText = !enabled ? t("disabled") : (entry.otp_type === "hotp" ? t("clickGenerate") : timing.expiresIn + " " + t("secondsLeft"));
+    const progressText = (enabled ? timing.progress : 0) + "%";
+    if (codeElement && codeElement.textContent !== codeText) codeElement.textContent = codeText;
+    if (caption && caption.textContent !== captionText) caption.textContent = captionText;
+    if (progress && progress.style.width !== progressText) progress.style.width = progressText;
   }
 
   function updateCodeTimers() {
@@ -1232,7 +1294,10 @@ export const CLIENT_SCRIPT = String.raw`
     else if (target.id === "eSecret" && target.value) applyOtpInput(target.value, true);
   });
 
-  byId("search").addEventListener("input", renderEntries);
+  byId("search").addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(renderEntries, 150);
+  });
   byId("entries").addEventListener("dragstart", (event) => {
     const handle = event.target.closest(".drag-handle");
     if (!handle) return;

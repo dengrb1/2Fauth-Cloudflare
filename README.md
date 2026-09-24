@@ -271,6 +271,7 @@ curl -X POST https://<your-worker>/api/bootstrap \
 | 当前用户 | `GET /api/v1/me` |
 | 列出条目 | `GET /api/v1/entries` |
 | 批量获取验证码 | `POST /api/v1/codes/batch` |
+| 增量同步 | `GET /api/v1/sync?since=<serverTime>` |
 
 旧版 `/api/mobile/*`、`/api/extension/*` 与 Web UI 路由仍可继续使用，但不再扩展新能力。
 

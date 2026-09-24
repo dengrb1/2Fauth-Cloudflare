@@ -386,6 +386,103 @@ X-Bootstrap-Token: <BOOTSTRAP_TOKEN>
 
 ---
 
+## 增量同步
+
+### `GET /api/v1/sync`
+
+需要 `Authorization: Bearer <accessToken>`。`android` 与 `browser_extension` 会话均可使用。客户端会轮询该接口，因此**不参与限速**。
+
+只返回 `since` 之后发生变化的记录，客户端不必在每次刷新时重新下载整个保险库。
+
+**查询参数：**
+
+| 名称 | 默认值 | 说明 |
+|---|---|---|
+| `since` | `0` | 取自上一次响应的 `serverTime`，单位为 Unix 纪元秒。`0` 返回当前的完整集合。 |
+
+**响应：**`200 OK`
+
+```json
+{
+  "serverTime": 1730000030,
+  "since": 1730000000,
+  "entries": [
+    { "id": 4, "user_id": 1, "label": "Mail", "issuer": "Example", "digits": 6, "period": 30, "algorithm": "SHA-1", "otp_type": "totp", "hotp_counter": 0, "enabled": 1, "group_id": 2, "sort_order": 0, "group_name": "Work", "group_color": "#0f766e", "created_at": "2026-01-01T00:00:00.000Z", "updated_at": 1730000020 }
+  ],
+  "groups": [
+    { "id": 2, "user_id": 1, "name": "Work", "color": "#0f766e", "created_at": "2026-01-01T00:00:00.000Z", "updated_at": 1730000010 }
+  ],
+  "deletedEntryIds": [9]
+}
+```
+
+- `entries` 与 `groups` 的结构分别与 `GET /api/v1/entries`、`GET /api/v1/groups` 相同，并额外包含 `updated_at`（Unix 纪元秒）。响应中**永不包含**密钥。
+- `deletedEntryIds` 列出 `since` 之后被删除的条目，客户端应在本地移除它们。既不在 `entries` 中、也不在该列表中的 id 表示未发生变化，而不是被删除。
+- 分组没有墓碑记录。分组被删除后，其下条目会以 `group_id` 为空的形式出现在 `entries` 中，客户端据此得知该分组已不存在。
+- 保存本次响应的 `serverTime`，下次轮询时作为 `since` 传回。`updated_at` 在构造响应之前写入，因此两次轮询之间的变更不会遗漏。
+- 非管理员会话只能看到自己的记录。管理员可以看到所有账户，且每条条目和分组都带有 `username`。
+- `since` 不是非负整数时返回 `400`。尚未应用迁移 `0012_sync` 时返回 `503`。
+
+---
+
+## 客户端接入
+
+两类客户端共用 `/api/v1` 接口，区别只在于登录时发送的 `clientType`，以及浏览器扩展需要配置 CORS。
+
+推荐的调用顺序：
+
+1. `GET /api/v1/capabilities` —— 读取令牌有效期、是否要求 Turnstile 以及批量大小上限。无需认证。
+2. `POST /api/v1/auth/login` —— 保存 `accessToken`、`refreshToken` 和 `sessionId`。
+3. `GET /api/v1/sync` —— 首次拉取，不传 `since`（或传 `since=0`）。
+4. `POST /api/v1/codes/batch` —— 为可见的 TOTP 条目请求验证码。HOTP 条目会返回 `error: "Use HOTP endpoint"`，需逐条调用 `POST /api/v1/entries/:id/hotp` 生成。
+5. 轮询 `GET /api/v1/sync?since=<上次的 serverTime>` 获取变更，并在 `expiresIn` 到期前调用 `POST /api/v1/auth/refresh`。
+
+### Android
+
+```http
+POST /api/v1/auth/login
+Content-Type: application/json
+
+{ "username": "alice", "password": "Strong-Password-1!Aa", "clientType": "android" }
+```
+
+```http
+POST /api/v1/auth/refresh
+Content-Type: application/json
+
+{ "refreshToken": "<refreshToken>", "clientType": "android" }
+```
+
+```http
+POST /api/v1/auth/logout
+Authorization: Bearer <accessToken>
+```
+
+省略 `clientType` 时默认为 `android`，但建议显式发送。每次刷新都会轮换 Refresh Token，因此必须先持久化新的 `refreshToken` 再丢弃旧的。当 capabilities 响应中的 `auth.turnstileRequired` 为 `true` 时，登录请求体还必须包含针对当前请求主机名签发的 `turnstileToken`。
+
+### Edge 扩展
+
+Edge 扩展使用相同的端点，并将 `clientType` 设为 `"browser_extension"`。登录请求体还可以携带扩展自身的元信息，这些信息仅用于审计：
+
+```http
+POST /api/v1/auth/login
+Content-Type: application/json
+
+{
+  "username": "alice",
+  "password": "Strong-Password-1!Aa",
+  "clientType": "browser_extension",
+  "deviceName": "edge",
+  "clientVersion": "1.0.0"
+}
+```
+
+`deviceName`（最长 120 个字符，默认 `edge`）和 `clientVersion`（最长 64 个字符，默认 `unknown`）会被收敛到 `[A-Za-z0-9._- ]`。生成的会话以客户端类型 `edge_extension:<deviceName>:<clientVersion>` 存储，而刷新请求必须继续发送 `"clientType": "browser_extension"` —— 服务端按该前缀匹配已存储的值。
+
+扩展的来源必须加入白名单，否则浏览器会拦截所有响应。将 Worker 的 `CORS_ALLOWED_ORIGINS` 设为扩展的精确来源，例如 `chrome-extension://<extension-id>`（Edge 扩展的来源使用 `chrome-extension://` 协议）。不接受通配符，且 API 永不发送 `Access-Control-Allow-Credentials`，因此只能使用 Bearer Token 认证。
+
+---
+
 ## Web Vault（仅 Web UI）
 
 ### `POST /api/codes/vault`

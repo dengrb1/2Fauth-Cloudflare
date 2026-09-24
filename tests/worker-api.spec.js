@@ -881,6 +881,117 @@ test("fresh API bearer sessions skip last_used_at writes", async () => {
   assert.equal((state.runs || []).some((sql) => sql.includes("UPDATE api_sessions SET last_used_at")), false);
 });
 
+test("v1 sync requires a bearer token", async () => {
+  const response = await worker.fetch(
+    new Request("https://example.com/api/v1/sync"),
+    envWithDb(emptyDb()),
+    ctx()
+  );
+  const body = await response.json();
+
+  assert.equal(response.status, 401);
+  assert.equal(body.error, "API bearer token required");
+});
+
+test("v1 sync rejects a non-numeric since parameter", async () => {
+  const response = await worker.fetch(
+    new Request("https://example.com/api/v1/sync?since=yesterday", {
+      headers: { Authorization: "Bearer access-token" },
+    }),
+    envWithDb(apiSessionDb()),
+    ctx()
+  );
+  const body = await response.json();
+
+  assert.equal(response.status, 400);
+  assert.equal(body.error, "since must be a non-negative integer");
+});
+
+test("v1 sync returns only rows changed since the given timestamp", async () => {
+  const state = {};
+  const db = {
+    prepare(sql) {
+      const statement = {
+        bind(...args) {
+          state.binds = state.binds || [];
+          state.binds.push({ sql, args });
+          return statement;
+        },
+        async first() {
+          if (sql.includes("FROM api_sessions")) {
+            return {
+              session_id: 7,
+              client_type: "edge_extension:edge:1.0.0",
+              id: 3,
+              username: "alice",
+              role: "user",
+            };
+          }
+          return null;
+        },
+        async run() {
+          return { meta: { changes: 1 } };
+        },
+        async all() {
+          if (sql.includes("FROM deleted_entries")) return { results: [{ id: 9 }] };
+          if (sql.includes("FROM totp_entries")) return { results: [{ id: 4, label: "Mail", updated_at: 200 }] };
+          if (sql.includes("FROM groups")) return { results: [{ id: 2, name: "Work", updated_at: 180 }] };
+          return { results: [] };
+        },
+      };
+      return statement;
+    },
+  };
+
+  const response = await worker.fetch(
+    new Request("https://example.com/api/v1/sync?since=100", {
+      headers: { Authorization: "Bearer access-token" },
+    }),
+    envWithDb(db),
+    ctx()
+  );
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(body.since, 100);
+  assert.equal(typeof body.serverTime, "number");
+  assert.deepEqual(body.entries.map((entry) => entry.id), [4]);
+  assert.deepEqual(body.groups.map((group) => group.id), [2]);
+  assert.deepEqual(body.deletedEntryIds, [9]);
+  for (const table of ["totp_entries", "groups", "deleted_entries"]) {
+    const bound = state.binds.find(({ sql }) => sql.includes(`FROM ${table}`));
+    assert.ok(bound.sql.includes("updated_at > ?") || bound.sql.includes("deleted_at > ?"));
+    assert.ok(bound.args.includes(100));
+    assert.ok(bound.args.includes(3));
+  }
+});
+
+test("v1 sync reports when the sync migration has not been applied", async () => {
+  const db = apiSessionDb();
+  const base = db.prepare.bind(db);
+  db.prepare = (sql) => {
+    const statement = base(sql);
+    const originalAll = statement.all.bind(statement);
+    statement.all = async () => {
+      if (sql.includes("updated_at")) throw new Error("D1_ERROR: no such column: updated_at");
+      return originalAll();
+    };
+    return statement;
+  };
+
+  const response = await worker.fetch(
+    new Request("https://example.com/api/v1/sync?since=100", {
+      headers: { Authorization: "Bearer access-token" },
+    }),
+    envWithDb(db),
+    ctx()
+  );
+  const body = await response.json();
+
+  assert.equal(response.status, 503);
+  assert.match(body.error, /0012_sync/);
+});
+
 test("API bearer sessions expire after their absolute lifetime", async () => {
   const state = { createdAt: new Date(Date.now() - 91 * 24 * 60 * 60 * 1000).toISOString() };
   const request = new Request("https://example.com/api/v1/me", {
@@ -932,7 +1043,7 @@ test("web users can persist a validated entry order", async () => {
   assert.equal(response.status, 200);
   assert.equal(body.ok, true);
   assert.equal(state.batchSize, 1);
-  assert.ok(state.binds.some(({ sql, args }) => sql.includes("SET sort_order = ?") && args[0] === 0 && args[1] === 11));
+  assert.ok(state.binds.some(({ sql, args }) => sql.includes("SET sort_order = ?") && args[0] === 0 && args[2] === 11));
 });
 
 test("entry ordering rejects duplicate ids before updating D1", async () => {
@@ -1790,7 +1901,10 @@ test("patching a v1 group updates only name and color", async () => {
 
   assert.equal(response.status, 200);
   assert.equal(body.ok, true);
-  assert.deepEqual(update.args, ["New Name", "#123ABC", 5]);
+  assert.equal(update.args.length, 4);
+  assert.deepEqual(update.args.slice(0, 2), ["New Name", "#123ABC"]);
+  assert.equal(typeof update.args[2], "number");
+  assert.equal(update.args[3], 5);
 });
 
 test("patching a group rejects another user's group for non-admins", async () => {

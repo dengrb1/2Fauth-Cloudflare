@@ -377,6 +377,103 @@ Requires `Authorization: Bearer <accessToken>`. At most `extensionBatchMaxIds` (
 }
 ```
 
+---
+
+## Incremental sync
+
+### `GET /api/v1/sync`
+
+Requires `Authorization: Bearer <accessToken>`. Available to both `android` and `browser_extension` sessions. Not rate-limited, since clients poll it.
+
+Returns only the rows that changed after `since`, so a client does not re-download its whole vault on every refresh.
+
+**Query parameters:**
+
+| Name | Default | Notes |
+|---|---|---|
+| `since` | `0` | Unix timestamp in seconds taken from the previous response's `serverTime`. `0` returns the full current set. |
+
+**Response:** `200 OK`
+
+```json
+{
+  "serverTime": 1730000030,
+  "since": 1730000000,
+  "entries": [
+    { "id": 4, "user_id": 1, "label": "Mail", "issuer": "Example", "digits": 6, "period": 30, "algorithm": "SHA-1", "otp_type": "totp", "hotp_counter": 0, "enabled": 1, "group_id": 2, "sort_order": 0, "group_name": "Work", "group_color": "#0f766e", "created_at": "2026-01-01T00:00:00.000Z", "updated_at": 1730000020 }
+  ],
+  "groups": [
+    { "id": 2, "user_id": 1, "name": "Work", "color": "#0f766e", "created_at": "2026-01-01T00:00:00.000Z", "updated_at": 1730000010 }
+  ],
+  "deletedEntryIds": [9]
+}
+```
+
+- `entries` and `groups` use the same shape as `GET /api/v1/entries` and `GET /api/v1/groups`, plus `updated_at` (seconds since the Unix epoch). Secrets are never included.
+- `deletedEntryIds` lists entries deleted after `since`. Remove them locally; an id that is absent and not listed here is unchanged, not deleted.
+- Groups have no tombstones. When a group is deleted its entries come back in `entries` with `group_id` cleared, which is how a client learns the group is gone.
+- Store `serverTime` and pass it as `since` on the next poll. `updated_at` is stamped before the response is built, so a change is never missed between two polls.
+- Non-admin sessions only see their own rows. Admins see every account, with `username` on each entry and group.
+- `400` when `since` is not a non-negative integer. `503` when migration `0012_sync` has not been applied yet.
+
+---
+
+## Client integration
+
+Both clients share the `/api/v1` surface. The only differences are the `clientType` sent at login and, for the browser extension, CORS.
+
+Recommended call order:
+
+1. `GET /api/v1/capabilities` — read token lifetimes, whether Turnstile is required, and the batch size limit. No authentication.
+2. `POST /api/v1/auth/login` — store `accessToken`, `refreshToken`, and `sessionId`.
+3. `GET /api/v1/sync` — initial fetch with no `since` (or `since=0`).
+4. `POST /api/v1/codes/batch` — request codes for the visible TOTP entries. HOTP entries return `error: "Use HOTP endpoint"`; generate those one at a time with `POST /api/v1/entries/:id/hotp`.
+5. Poll `GET /api/v1/sync?since=<last serverTime>` to pick up changes, and call `POST /api/v1/auth/refresh` before `expiresIn` elapses.
+
+### Android
+
+```http
+POST /api/v1/auth/login
+Content-Type: application/json
+
+{ "username": "alice", "password": "Strong-Password-1!Aa", "clientType": "android" }
+```
+
+```http
+POST /api/v1/auth/refresh
+Content-Type: application/json
+
+{ "refreshToken": "<refreshToken>", "clientType": "android" }
+```
+
+```http
+POST /api/v1/auth/logout
+Authorization: Bearer <accessToken>
+```
+
+`clientType` defaults to `android` when omitted, but send it explicitly. Refresh tokens rotate on every refresh, so persist the new `refreshToken` before discarding the old one. When `auth.turnstileRequired` is `true` in the capabilities response, the login body must also include a `turnstileToken` minted for the request hostname.
+
+### Edge extension
+
+Edge extensions use the same endpoints with `"clientType": "browser_extension"`. The login body may also carry the extension's own metadata, which is stored only for audit:
+
+```http
+POST /api/v1/auth/login
+Content-Type: application/json
+
+{
+  "username": "alice",
+  "password": "Strong-Password-1!Aa",
+  "clientType": "browser_extension",
+  "deviceName": "edge",
+  "clientVersion": "1.0.0"
+}
+```
+
+`deviceName` (max 120 characters, default `edge`) and `clientVersion` (max 64 characters, default `unknown`) are reduced to `[A-Za-z0-9._- ]`. The resulting session is stored with client type `edge_extension:<deviceName>:<clientVersion>`, and refresh requests must keep sending `"clientType": "browser_extension"` — the stored value is matched by that prefix.
+
+The extension origin has to be allowlisted or the browser blocks every response. Set the Worker's `CORS_ALLOWED_ORIGINS` to the exact extension origin, for example `chrome-extension://<extension-id>` (Edge extension origins use the `chrome-extension://` scheme). No wildcard is accepted, and the API never sends `Access-Control-Allow-Credentials`, so authenticate with the bearer token only.
+
 - `serverTime` is the server's current Unix epoch in seconds.
 - TOTP items include `code`, `expiresIn` (seconds until the next period boundary), and `period`.
 - HOTP items are **not** consumed by this endpoint; they include the current `counter` and an `error` reminder. Use `POST /api/v1/entries/:id/hotp` to advance the counter.

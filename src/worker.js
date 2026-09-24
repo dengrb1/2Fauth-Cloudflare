@@ -90,6 +90,7 @@ const API_ROUTES = [
   ...entryRoutes("/api/v1"),
   ...groupRoutes("/api/v1"),
   ["POST", "/api/v1/codes/batch", handleApiCodesBatch],
+  ["GET", "/api/v1/sync", handleApiSync],
   ["POST", "/api/v1/import/otpauth", handleImportOtpAuth],
   ["POST", "/api/v1/export/encrypted", handleExportDataEncrypted],
   ["POST", "/api/v1/import/encrypted", handleImportDataEncrypted],
@@ -376,6 +377,7 @@ async function handleApiCapabilities(request, env) {
       entries: "/api/v1/entries",
       groups: "/api/v1/groups",
       codesBatch: "/api/v1/codes/batch",
+      sync: "/api/v1/sync",
       importOtpAuth: "/api/v1/import/otpauth",
       exportEncrypted: "/api/v1/export/encrypted",
       importEncrypted: "/api/v1/import/encrypted",
@@ -553,6 +555,49 @@ async function handleApiCodesBatch(request, env) {
   const auth = await requireApiSession(request, env);
   if (!auth.ok) return auth.response;
   return handleCodesBatchForAuth(request, env, auth);
+}
+
+// Incremental sync for API clients. `since` is a Unix timestamp in seconds
+// taken from a previous response's `serverTime`; 0 (the default) returns the
+// full current set. Deletions are reported from the deleted_entries tombstone
+// table, so a client that only polls this endpoint never re-fetches unchanged
+// rows.
+async function handleApiSync(request, env) {
+  const auth = await requireApiSession(request, env);
+  if (!auth.ok) return auth.response;
+
+  const sinceParam = new URL(request.url).searchParams.get("since");
+  const since = sinceParam === null || sinceParam === "" ? 0 : Number(sinceParam);
+  if (!Number.isSafeInteger(since) || since < 0) {
+    return json({ error: "since must be a non-negative integer" }, 400);
+  }
+  const serverTime = Math.floor(Date.now() / 1000);
+
+  try {
+    const [entries, groups, deleted] = await Promise.all([
+      listEntriesForAuth(env, auth, since),
+      listGroupsForAuth(env, auth, since),
+      listDeletedEntriesForAuth(env, auth, since),
+    ]);
+    return json({ serverTime, since, entries, groups, deletedEntryIds: deleted });
+  } catch (err) {
+    if (isMissingColumnError(err, "updated_at") || isMissingTableError(err, "deleted_entries")) {
+      return json({ error: "Sync is unavailable until migration 0012_sync is applied" }, 503);
+    }
+    throw err;
+  }
+}
+
+async function listDeletedEntriesForAuth(env, auth, since) {
+  let query = "SELECT id FROM deleted_entries WHERE deleted_at > ?";
+  const params = [since];
+  if (auth.user.role !== "admin") {
+    query += " AND user_id = ?";
+    params.push(auth.user.id);
+  }
+  query += " ORDER BY id ASC";
+  const rows = await env.DB.prepare(query).bind(...params).all();
+  return (rows.results || []).map((row) => Number(row.id));
 }
 
 async function handleWebCodesBatch(request, env) {
@@ -768,18 +813,23 @@ async function handleListEntries(request, env) {
   return json({ entries: await listEntriesForAuth(env, auth) });
 }
 
-async function listEntriesForAuth(env, auth) {
+async function listEntriesForAuth(env, auth, since = 0) {
+  const changedSince = Number(since) > 0;
   if (auth.user.role === "admin") {
     const rows = await env.DB.prepare(
-      "SELECT e.id, e.user_id, u.username, e.label, e.issuer, e.digits, e.period, e.algorithm, e.otp_type, e.hotp_counter, e.enabled, e.group_id, e.sort_order, g.name AS group_name, g.color AS group_color, e.created_at FROM totp_entries e JOIN users u ON u.id = e.user_id LEFT JOIN groups g ON g.id = e.group_id ORDER BY e.enabled DESC, e.sort_order ASC, e.id DESC"
-    ).all();
+      "SELECT e.id, e.user_id, u.username, e.label, e.issuer, e.digits, e.period, e.algorithm, e.otp_type, e.hotp_counter, e.enabled, e.group_id, e.sort_order, g.name AS group_name, g.color AS group_color, e.created_at, e.updated_at FROM totp_entries e JOIN users u ON u.id = e.user_id LEFT JOIN groups g ON g.id = e.group_id" +
+      (changedSince ? " WHERE e.updated_at > ?" : "") +
+      " ORDER BY e.enabled DESC, e.sort_order ASC, e.id DESC"
+    ).bind(...(changedSince ? [since] : [])).all();
     return rows.results || [];
   }
 
   const rows = await env.DB.prepare(
-    "SELECT e.id, e.user_id, e.label, e.issuer, e.digits, e.period, e.algorithm, e.otp_type, e.hotp_counter, e.enabled, e.group_id, e.sort_order, g.name AS group_name, g.color AS group_color, e.created_at FROM totp_entries e LEFT JOIN groups g ON g.id = e.group_id WHERE e.user_id = ? ORDER BY e.enabled DESC, e.sort_order ASC, e.id DESC"
+    "SELECT e.id, e.user_id, e.label, e.issuer, e.digits, e.period, e.algorithm, e.otp_type, e.hotp_counter, e.enabled, e.group_id, e.sort_order, g.name AS group_name, g.color AS group_color, e.created_at, e.updated_at FROM totp_entries e LEFT JOIN groups g ON g.id = e.group_id WHERE e.user_id = ?" +
+    (changedSince ? " AND e.updated_at > ?" : "") +
+    " ORDER BY e.enabled DESC, e.sort_order ASC, e.id DESC"
   )
-    .bind(auth.user.id)
+    .bind(...(changedSince ? [auth.user.id, since] : [auth.user.id]))
     .all();
   return rows.results || [];
 }
@@ -814,7 +864,7 @@ async function handleReorderEntries(request, env) {
   if (allowedIds.size !== orderedIds.length) return json({ error: "One or more entries are unavailable" }, 403);
 
   await env.DB.batch(orderedIds.map((id, index) => (
-    env.DB.prepare("UPDATE totp_entries SET sort_order = ? WHERE id = ?").bind(index, id)
+    env.DB.prepare("UPDATE totp_entries SET sort_order = ?, updated_at = ? WHERE id = ?").bind(index, nowEpochSec(), id)
   )));
   return json({ ok: true });
 }
@@ -852,10 +902,11 @@ async function handleCreateEntry(request, env) {
 
   const secretEnc = await encryptText(secret, env);
   const now = nowIso();
+  const updatedAt = nowEpochSec();
   const result = await env.DB.prepare(
-    "INSERT INTO totp_entries (user_id, label, issuer, secret_enc, digits, period, algorithm, otp_type, hotp_counter, enabled, group_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    "INSERT INTO totp_entries (user_id, label, issuer, secret_enc, digits, period, algorithm, otp_type, hotp_counter, enabled, group_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
   )
-    .bind(userId, label, issuer, secretEnc, digits, period, algorithm, otpType, hotpCounter, enabled, groupId, now)
+    .bind(userId, label, issuer, secretEnc, digits, period, algorithm, otpType, hotpCounter, enabled, groupId, now, updatedAt)
     .run();
 
   return json({ ok: true, id: normalizeDbId(result.meta?.last_row_id) }, 201);
@@ -912,9 +963,9 @@ async function handleUpdateEntry(request, env) {
   }
 
   await env.DB.prepare(
-    "UPDATE totp_entries SET label = ?, issuer = ?, secret_enc = ?, digits = ?, period = ?, algorithm = ?, otp_type = ?, hotp_counter = ?, enabled = ?, group_id = ? WHERE id = ?"
+    "UPDATE totp_entries SET label = ?, issuer = ?, secret_enc = ?, digits = ?, period = ?, algorithm = ?, otp_type = ?, hotp_counter = ?, enabled = ?, group_id = ?, updated_at = ? WHERE id = ?"
   )
-    .bind(label, issuer, secretEnc, digits, period, algorithm, otpType, hotpCounter, enabled, groupId, id)
+    .bind(label, issuer, secretEnc, digits, period, algorithm, otpType, hotpCounter, enabled, groupId, nowEpochSec(), id)
     .run();
   return json({ ok: true });
 }
@@ -1004,8 +1055,8 @@ async function handleConsumeHotp(request, env) {
   // F-06 fix: single atomic UPDATE ... RETURNING to prevent TOCTOU race.
   // D1 serialises writes per DO, so RETURNING + increment is naturally atomic.
   const result = await env.DB.prepare(
-    "UPDATE totp_entries SET hotp_counter = hotp_counter + 1 WHERE id = ? AND otp_type = 'hotp' RETURNING hotp_counter - 1 AS old_counter, hotp_counter AS new_counter"
-  ).bind(id).first();
+    "UPDATE totp_entries SET hotp_counter = hotp_counter + 1, updated_at = ? WHERE id = ? AND otp_type = 'hotp' RETURNING hotp_counter - 1 AS old_counter, hotp_counter AS new_counter"
+  ).bind(nowEpochSec(), id).first();
 
   if (!result || result.old_counter === undefined) {
     return json({ error: "HOTP code already consumed, please retry" }, 409);
@@ -1023,17 +1074,22 @@ async function handleListGroups(request, env) {
   return json({ groups: await listGroupsForAuth(env, auth) });
 }
 
-async function listGroupsForAuth(env, auth) {
+async function listGroupsForAuth(env, auth, since = 0) {
+  const changedSince = Number(since) > 0;
   if (auth.user.role === "admin") {
     const rows = await env.DB.prepare(
-      "SELECT g.id, g.user_id, u.username, g.name, g.color, g.created_at FROM groups g JOIN users u ON u.id = g.user_id ORDER BY g.id DESC"
-    ).all();
+      "SELECT g.id, g.user_id, u.username, g.name, g.color, g.created_at, g.updated_at FROM groups g JOIN users u ON u.id = g.user_id" +
+      (changedSince ? " WHERE g.updated_at > ?" : "") +
+      " ORDER BY g.id DESC"
+    ).bind(...(changedSince ? [since] : [])).all();
     return rows.results || [];
   }
   const rows = await env.DB.prepare(
-    "SELECT id, user_id, name, color, created_at FROM groups WHERE user_id = ? ORDER BY id DESC"
+    "SELECT id, user_id, name, color, created_at, updated_at FROM groups WHERE user_id = ?" +
+    (changedSince ? " AND updated_at > ?" : "") +
+    " ORDER BY id DESC"
   )
-    .bind(auth.user.id)
+    .bind(...(changedSince ? [auth.user.id, since] : [auth.user.id]))
     .all();
   return rows.results || [];
 }
@@ -1057,9 +1113,9 @@ async function handleCreateGroup(request, env) {
 
   try {
     const result = await env.DB.prepare(
-      "INSERT INTO groups (user_id, name, color, created_at) VALUES (?, ?, ?, ?)"
+      "INSERT INTO groups (user_id, name, color, created_at, updated_at) VALUES (?, ?, ?, ?, ?)"
     )
-      .bind(userId, name, color, nowIso())
+      .bind(userId, name, color, nowIso(), nowEpochSec())
       .run();
     return json({ ok: true, id: normalizeDbId(result.meta?.last_row_id) }, 201);
   } catch {
@@ -1094,7 +1150,7 @@ async function handleUpdateGroup(request, env) {
   if (!validHexColor(color)) return json({ error: "color must be #RRGGBB" }, 400);
 
   try {
-    await env.DB.prepare("UPDATE groups SET name = ?, color = ? WHERE id = ?").bind(name, color, id).run();
+    await env.DB.prepare("UPDATE groups SET name = ?, color = ?, updated_at = ? WHERE id = ?").bind(name, color, nowEpochSec(), id).run();
     return json({ ok: true });
   } catch {
     return json({ error: "Group name already exists for this user" }, 409);
@@ -1111,7 +1167,8 @@ async function handleDeleteGroup(request, env) {
   if (!row) return json({ error: "Group not found" }, 404);
   if (auth.user.role !== "admin" && row.user_id !== auth.user.id) return json({ error: "Forbidden" }, 403);
 
-  await env.DB.prepare("UPDATE totp_entries SET group_id = NULL WHERE group_id = ?").bind(id).run();
+  const removedAt = nowEpochSec();
+  await env.DB.prepare("UPDATE totp_entries SET group_id = NULL, updated_at = ? WHERE group_id = ?").bind(removedAt, id).run();
   await env.DB.prepare("DELETE FROM groups WHERE id = ?").bind(id).run();
   return json({ ok: true });
 }
@@ -1211,9 +1268,9 @@ async function handleImportOtpAuth(request, env) {
     try {
       const secretEnc = await encryptText(secret, env);
       const result = await env.DB.prepare(
-        "INSERT INTO totp_entries (user_id, label, issuer, secret_enc, digits, period, algorithm, otp_type, hotp_counter, enabled, group_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)"
+        "INSERT INTO totp_entries (user_id, label, issuer, secret_enc, digits, period, algorithm, otp_type, hotp_counter, enabled, group_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)"
       )
-        .bind(userId, label, issuer, secretEnc, digits, period, algorithm, otpType, hotpCounter, groupId, nowIso())
+        .bind(userId, label, issuer, secretEnc, digits, period, algorithm, otpType, hotpCounter, groupId, nowIso(), nowEpochSec())
         .run();
       imported += 1;
       importedIds.push(normalizeDbId(result.meta?.last_row_id));
@@ -1383,8 +1440,8 @@ async function importPayload(body, auth, env) {
   for (let start = 0; start < groupsToInsert.length; start += 40) {
     const chunk = groupsToInsert.slice(start, start + 40);
     const statements = chunk.map((group) => env.DB.prepare(
-      "INSERT OR IGNORE INTO groups (user_id, name, color, created_at) VALUES (?, ?, ?, ?)"
-    ).bind(userId, group.name, group.color, nowIso()));
+      "INSERT OR IGNORE INTO groups (user_id, name, color, created_at, updated_at) VALUES (?, ?, ?, ?, ?)"
+    ).bind(userId, group.name, group.color, nowIso(), nowEpochSec()));
     const results = await runD1Batch(env, statements);
     imported.groups += results.reduce((count, result) => count + Number(result?.meta?.changes || 0), 0);
   }
@@ -1430,8 +1487,8 @@ async function importPayload(body, auth, env) {
       secretEnc: await encryptText(entry.secret, env),
     })));
     const statements = prepared.map((entry) => env.DB.prepare(
-      "INSERT INTO totp_entries (user_id, label, issuer, secret_enc, digits, period, algorithm, otp_type, hotp_counter, enabled, group_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-    ).bind(userId, entry.label, entry.issuer, entry.secretEnc, entry.digits, entry.period, entry.algorithm, entry.otpType, entry.hotpCounter, entry.enabled, entry.groupId, nowIso()));
+      "INSERT INTO totp_entries (user_id, label, issuer, secret_enc, digits, period, algorithm, otp_type, hotp_counter, enabled, group_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ).bind(userId, entry.label, entry.issuer, entry.secretEnc, entry.digits, entry.period, entry.algorithm, entry.otpType, entry.hotpCounter, entry.enabled, entry.groupId, nowIso(), nowEpochSec()));
     try {
       await runD1Batch(env, statements);
       imported.entries += prepared.length;
@@ -1439,8 +1496,8 @@ async function importPayload(body, auth, env) {
       for (const entry of prepared) {
         try {
           await env.DB.prepare(
-            "INSERT INTO totp_entries (user_id, label, issuer, secret_enc, digits, period, algorithm, otp_type, hotp_counter, enabled, group_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-          ).bind(userId, entry.label, entry.issuer, entry.secretEnc, entry.digits, entry.period, entry.algorithm, entry.otpType, entry.hotpCounter, entry.enabled, entry.groupId, nowIso()).run();
+            "INSERT INTO totp_entries (user_id, label, issuer, secret_enc, digits, period, algorithm, otp_type, hotp_counter, enabled, group_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+          ).bind(userId, entry.label, entry.issuer, entry.secretEnc, entry.digits, entry.period, entry.algorithm, entry.otpType, entry.hotpCounter, entry.enabled, entry.groupId, nowIso(), nowEpochSec()).run();
           imported.entries += 1;
         } catch {}
       }
@@ -1510,7 +1567,13 @@ async function handleDeleteEntry(request, env) {
   if (!row) return json({ error: "Entry not found" }, 404);
   if (auth.user.role !== "admin" && row.user_id !== auth.user.id) return json({ error: "Forbidden" }, 403);
 
-  await env.DB.prepare("DELETE FROM totp_entries WHERE id = ?").bind(id).run();
+  const deletedAt = nowEpochSec();
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO deleted_entries (id, user_id, deleted_at) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET user_id = excluded.user_id, deleted_at = excluded.deleted_at"
+    ).bind(id, row.user_id, deletedAt),
+    env.DB.prepare("DELETE FROM totp_entries WHERE id = ?").bind(id),
+  ]);
   return json({ ok: true });
 }
 
@@ -2130,7 +2193,7 @@ async function applyEncryptedImportRateLimit(request, env) {
 function shouldRateLimitRoute(request, route) {
   if (request.method.toUpperCase() === "OPTIONS") return false;
   const path = new URL(request.url).pathname;
-  if (path === "/api/status" || path === "/api/v1/capabilities") return false;
+  if (path === "/api/status" || path === "/api/v1/capabilities" || path === "/api/v1/sync") return false;
   if (request.method.toUpperCase() === "GET" && ["/api/me", "/api/app-data"].includes(path)) return false;
   if (
     [
@@ -3059,6 +3122,10 @@ function clearSessionCookie() {
 
 function nowIso() {
   return new Date().toISOString();
+}
+
+function nowEpochSec() {
+  return Math.floor(Date.now() / 1000);
 }
 
 function normalizeDbId(value) {
