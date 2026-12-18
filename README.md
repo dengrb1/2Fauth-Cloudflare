@@ -89,7 +89,7 @@
 
 | 分类 | 能力 |
 |---|---|
-| **Web UI** | 单页应用、HttpOnly 会话 Cookie、可选 Cloudflare Turnstile、严格 CSP |
+| **Web UI** | Liquid Glass / 像素风（登录页或设置 → 偏好设置 → 外观，支持浅色、深色、跟随系统；偏好保存在当前浏览器）、HttpOnly 会话 Cookie、可选 Cloudflare Turnstile、严格 CSP |
 | **OTP 条目** | TOTP / HOTP、SHA-1 / SHA-256 / SHA-512、分组、二维码扫描、分组/拖拽排序 |
 | **用户与权限** | 管理员 / 普通用户角色、登录风控策略、密码自助修改与重置 |
 | **数据迁移** | JSON 备份、`otpauth://` URI 导入导出、AES-GCM 加密备份 |
@@ -124,13 +124,13 @@
 
 ## 快速开始
 
-环境要求：Node.js 18+ 与 `npm`。
+环境要求：Node.js 22.19+（推荐 24 LTS）与 `npm`。
 
 ```bash
 # 1. 安装依赖
 npm install
 
-# 2. 编辑 wrangler.toml，填入你的 D1 database_id
+# 2. 编辑 wrangler.jsonc，核对目标 D1 database_id
 #    （首次创建：npx wrangler d1 create worker-2fauth-db）
 
 # 3. 生成并写入运行时密钥
@@ -157,10 +157,11 @@ npm run dev
 .
 ├── src/
 │   ├── worker.js           # 入口：路由、鉴权、限速、加密、OTP 生成
+│   ├── auth/passkeys.js    # WebAuthn 注册、登录与密钥管理
 │   └── ui/                 # 内嵌的 Web UI（无构建步骤，运行时渲染）
 ├── migrations/             # 编号化的 D1 SQL 迁移脚本
 ├── tests/                  # Node.js 内置测试（node --test）
-├── wrangler.toml           # Worker 与 D1 绑定配置
+├── wrangler.jsonc          # 默认 Worker、D1 及定时清理配置
 ├── package.json            # npm 脚本与依赖
 ├── README.md               # 本文件
 ├── API.md                  # 稳定的 API 契约（英文）
@@ -170,6 +171,14 @@ npm run dev
 > 运行时所有路由、鉴权、限速、加密逻辑都在 `src/worker.js` 中；新增功能请优先在该文件中添加辅助函数，而不是在 UI 中内嵌业务规则。
 
 ---
+
+## 从 1.4 升级至 1.5
+
+1. 先备份 D1，核对 `wrangler.jsonc` 指向现有库，不要重新生成现有 Secrets。使用 TOML 的部署请同步配置并明确指定配置文件。
+2. 执行 `npm ci`、`npm test` 和 `npm run d1:migrate:local` 验证本地环境。发布时**先**执行 `npm run d1:migrate:remote`，成功后执行 `npm run deploy`，最后更新 Android 客户端。0012 创建通行密钥及一次性挑战表；0013 增加 Android 最近续期时间。无需重建账户或导入 OTP。
+3. Windows 上先启用 Hello，在新版 Edge 或 Chrome 通过固定 HTTPS 域名用密码登录。进入 **设置 → Windows Hello 与通行密钥 → 添加通行密钥**，确认密码，选择此设备并按系统提示完成验证。退出后点击 **使用 Windows Hello 或通行密钥**，确认能重新进入，再确认手机仍能刷新验证码。
+4. 更换域名需要重新绑定。保留密码作为恢复方式，敏感操作仍可能要求密码。改密或管理员重置密码会撤销全部通行密钥与登录会话。设备丢失时，在设置中移除对应密钥，并使用 **退出手机和浏览器扩展** 撤销客户端会话。
+5. 需要回退时先回滚 Worker 代码，不要删除现有 D1 数据或重复执行 ALTER TABLE。旧版登录仍会使其他客户端退出。
 
 ## 配置说明
 
@@ -281,9 +290,9 @@ curl -X POST https://<your-worker>/api/bootstrap \
 - **认证分离**：Web UI Cookie 与 `/api/v1` Bearer Token **不能**同时使用，否则请求被拒绝（防止 CSRF 与限速桶混淆）。
 - **强密码策略**：12–256 字符，必须包含大写、小写、数字、符号。PBKDF2-SHA256 100 000 次迭代；旧哈希自动升级。
 - **会话保护**：
-  - Web 会话 30 天绝对生命周期；每次读取会顺延 TTL。
-  - API Refresh Token 90 天绝对生命周期，每次刷新**强制轮换**。
-  - 登录成功后旧的同用户会话会被撤销（防会话固定）。
+  - Web 会话最长 30 天，空闲退出与 Android 会话互相独立。
+  - Android 每次成功轮换后重计 90 天；浏览器扩展仍有 90 天绝对上限。访问令牌有效期 7 天。
+  - Web、Android、浏览器扩展各保留一个会话；同一类重新登录替换旧会话。
 - **敏感操作再认证**（5 分钟窗口）：导出、删除/重置其他用户等操作需要当前密码确认。
 - **加密**：
   - D1 中的 OTP 密钥使用 AES-GCM 加密（密钥由 `ENCRYPTION_KEY` 派生并加 TTL 缓存）。
@@ -299,7 +308,7 @@ curl -X POST https://<your-worker>/api/bootstrap \
 
 ## 运维与维护
 
-- **后台任务**：Worker 的 `scheduled` handler 会定期清理过期会话与登录风控表。需要在 `wrangler.toml` 中配置 `[triggers] crons = ["..."]` 才会触发。
+- **后台任务**：Worker 的 `scheduled` handler 会定期清理过期会话与登录风控表。默认 `wrangler.jsonc` 已启用；使用 `wrangler.toml` 时需配置 `[triggers] crons = ["..."]` 才会触发。
 - **数据备份**：定期使用 `/api/v1/export/encrypted` 生成加密备份；**绝不要**在共享环境里开启明文导出。
 - **密钥轮换**：制定计划 → 双密钥并行读取 → 批量重加密 → 下线旧密钥；任何密钥变更都会让历史数据在旧密钥删除后**无法恢复**。
 - **日志**：默认不向客户端暴露内部错误；如需排障，临时把 `DEBUG_ERRORS=true` 与 `ENVIRONMENT=development` 同时设置即可。

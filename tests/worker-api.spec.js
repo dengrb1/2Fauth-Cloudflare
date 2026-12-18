@@ -43,6 +43,7 @@ function apiSessionDb(state = {}) {
               client_type: "android",
               last_used_at: state.lastUsedAt,
               created_at: state.createdAt,
+              renewed_at: state.renewedAt,
               id: 3,
               username: "alice",
               role: "user",
@@ -287,6 +288,9 @@ function authenticatedSessionDb(user, handler = {}) {
   const adminPasswordHash = passwordHash(adminPassword, saltB64);
   const db = {
     state,
+    async batch(statements) {
+      return Promise.all(statements.map((statement) => statement.run()));
+    },
     prepare(sql) {
       const statement = {
         args: [],
@@ -817,7 +821,9 @@ test("web login ignores android clientType and only returns a web session", asyn
     body: JSON.stringify({ username: "admin", password: "correct horse battery", clientType: "android" }),
   });
 
-  const response = await worker.fetch(request, envWithDb(loginRateLimitPassThroughDb(user)), ctx());
+  const state = {};
+  const response = await worker.fetch(request, envWithDb(loginRateLimitPassThroughDb(user, state)), ctx());
+  assert.ok(!state.runs.some((sql) => sql.includes("DELETE FROM api_sessions")));
   const body = await response.json();
 
   assert.equal(response.status, 200);
@@ -2174,7 +2180,6 @@ test("otpauth import accepts omitted and SHA1 algorithms", async () => {
   assert.deepEqual(db.state.entryInserts.map((args) => args[6]), ["SHA-1", "SHA-1"]);
 });
 
-test("captured NVIDIA otpauth sample imports after sanitization", { todo: true }, () => {});
 
 test("updating entries accepts SHA-1 OTP algorithms", async () => {
   const db = adminSessionDb({
@@ -2687,7 +2692,7 @@ test("change own password rejects weak new password", async () => {
   assert.equal(body.error, "Invalid new password");
 });
 
-test("change own password clears web and API sessions after success", async () => {
+test("change own password clears passkeys, web and API sessions after success", async () => {
   const saltB64 = "AQIDBAUGBwgJCgsMDQ4PEA==";
   const db = adminSessionDb({
     first(sql) {
@@ -2719,6 +2724,7 @@ test("change own password clears web and API sessions after success", async () =
   assert.equal(response.status, 200);
   assert.equal(body.ok, true);
   assert.ok(db.state.runs.some((sql) => sql === "UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?"));
+  assert.ok(db.state.runs.includes("DELETE FROM passkeys WHERE user_id = ?"));
   assert.ok(db.state.runs.some((sql) => sql === "DELETE FROM sessions WHERE user_id = ?"));
   assert.ok(db.state.runs.some((sql) => sql === "DELETE FROM api_sessions WHERE user_id = ?"));
 });
@@ -2767,4 +2773,57 @@ test("admin cannot reset own password via user endpoint", async () => {
 
   assert.equal(response.status, 400);
   assert.equal(body.error, "Use /api/me/password to change your own password");
+});
+
+test("passkey enrollment asks for a discoverable, verified device credential", async () => {
+  const db = adminSessionDb();
+  const response = await worker.fetch(new Request("https://example.com/api/passkeys/register/options", {
+    method: "POST",
+    headers: { Cookie: "__Host-session=web-token", Origin: "https://example.com", "Content-Type": "application/json" },
+    body: JSON.stringify({ confirmPassword: "correct horse battery" }),
+  }), envWithDb(db), ctx());
+  assert.equal(response.status, 200);
+  const { options } = await response.json();
+  assert.equal(options.rp.id, "example.com");
+  assert.equal(options.authenticatorSelection.authenticatorAttachment, "platform");
+  assert.equal(options.authenticatorSelection.userVerification, "required");
+  assert.equal(options.authenticatorSelection.residentKey, "required");
+  assert.ok(db.state.runs.some((sql) => sql.startsWith("INSERT INTO passkey_challenges")));
+});
+
+test("passkey sign-in requests verification without listing accounts", async () => {
+  const response = await worker.fetch(new Request("https://example.com/api/passkeys/login/options", {
+    method: "POST",
+    headers: { Origin: "https://example.com", "Content-Type": "application/json" },
+    body: "{}",
+  }), envWithDb(loginRateLimitPassThroughDb(null)), ctx());
+  assert.equal(response.status, 200);
+  const { options } = await response.json();
+  assert.equal(options.userVerification, "required");
+  assert.equal(options.rpId, "example.com");
+  assert.equal(options.allowCredentials?.length ?? 0, 0);
+});
+
+test("an actively renewed Android session continues beyond its initial window", async () => {
+  const db = apiSessionDb({
+    createdAt: new Date(Date.now() - 95 * 86400000).toISOString(),
+    renewedAt: new Date(Date.now() - 3 * 86400000).toISOString(),
+  });
+  const request = new Request("https://example.com/api/v1/me", {
+    headers: { Authorization: "Bearer access-token" },
+  });
+  const response = await worker.fetch(request, envWithDb(db), ctx());
+  assert.equal(response.status, 200);
+});
+
+test("explicit mobile sign-out leaves the Web session intact", async () => {
+  const db = adminSessionDb();
+  const response = await worker.fetch(new Request("https://example.com/api/me/revoke-clients", {
+    method: "POST",
+    headers: { Cookie: "__Host-session=web-token", Origin: "https://example.com", "Content-Type": "application/json" },
+    body: JSON.stringify({ confirmPassword: "correct horse battery" }),
+  }), envWithDb(db), ctx());
+  assert.equal(response.status, 200);
+  assert.ok(db.state.runs.includes("DELETE FROM api_sessions WHERE user_id = ?"));
+  assert.ok(!db.state.runs.includes("DELETE FROM sessions WHERE user_id = ?"));
 });

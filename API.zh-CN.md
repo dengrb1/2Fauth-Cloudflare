@@ -29,6 +29,15 @@ Bearer Token 是不透明的 64 字符十六进制字符串（32 字节随机数
 
 ## 引导（Bootstrap）
 
+### Web 通行密钥
+
+使用固定 HTTPS 域名，同源 POST JSON。选项接口返回 `{ id, options }`，120 秒内向对应验证接口提交 `{ id, credential }`。使用浏览器 WebAuthn JSON 格式，强制设备用户验证。
+
+- `/api/passkeys/register/options` 要求 Web 会话与 `confirmPassword`；`/api/passkeys/register/verify` 必须使用同一会话。
+- `/api/passkeys/login/options` 在配置了 Turnstile 时要求 `turnstileToken`；`/api/passkeys/login/verify` 成功后签发 Web Cookie，不返回 Bearer。
+- `/api/passkeys/list` 列出当前账户在此域的密钥编号及时间；`/api/passkeys/remove` 接收数字 `id` 和 `confirmPassword`。
+- `/api/me/revoke-clients` 要求 Web 会话与 `confirmPassword`，撤销手机和扩展会话。修改或重置密码会撤销所有会话与通行密钥。
+
 ### `POST /api/bootstrap`
 
 仅在数据库中尚无任何用户时用于创建首位管理员账户。
@@ -110,7 +119,7 @@ X-Bootstrap-Token: <BOOTSTRAP_TOKEN>
 字段说明：
 
 - `auth.accessTokenExpiresIn` —— Access Token 有效期（秒），固定 7 天。
-- `auth.refreshTokenExpiresIn` —— Refresh Token 有效期（秒），固定 90 天。**绝对**最长期限同样为 90 天，频繁刷新不能无限延长。
+- `auth.refreshTokenExpiresIn` —— Refresh Token 有效期（秒），固定 90 天。Android 成功轮换后重计 90 天；扩展仍保留 90 天绝对期限。
 - `auth.refreshTokenRotation` —— 恒为 `true`。每次成功刷新都会颁发新的 Refresh Token 并使旧的失效。
 - `auth.turnstileRequired` —— 当设置了 `TURNSTILE_SECRET_KEY`（或 `TURNSTILE_KEY`）时为 `true`，客户端登录时必须携带针对当前请求 hostname 的 `turnstileToken`。
 - `auth.turnstileSiteKey` —— `TURNSTILE_SITE_KEY` 的值；未配置 Turnstile 时为空字符串。
@@ -164,7 +173,7 @@ X-Bootstrap-Token: <BOOTSTRAP_TOKEN>
 }
 ```
 
-同一用户的既有 `__Host-session` Cookie 会被吊销；既有的 `api_sessions` 记录也会被删除——同一时刻只允许每个用户保留一个 API 会话。
+Web、Android、浏览器扩展会话独立；同类重新登录只替换同一用户的该类旧会话。
 
 ### `POST /api/v1/auth/refresh`
 

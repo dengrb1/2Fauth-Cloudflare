@@ -1,3 +1,5 @@
+import { SILKSCREEN } from "./ui/silkscreen.js";
+import { passkeyRoutes } from "./auth/passkeys.js";
 const SESSION_COOKIE = "__Host-session";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
 // Keep an absolute upper bound so an actively used stolen token cannot live forever.
@@ -70,6 +72,7 @@ const CORS_ALLOWED_METHODS = "GET, POST, PATCH, DELETE, OPTIONS";
 const VAULT_MAX_IDS = 90;
 
 const API_ROUTES = [
+  ...passkeyRoutes({ json, parseJson, requireWebSession, confirmPassword: confirmAccountPassword, checkTurnstile, signIn: webSignIn }),
   ["GET", "/api/status", handleStatus],
   ["POST", "/api/bootstrap", handleBootstrap],
   ["POST", "/api/login", handleLogin],
@@ -94,6 +97,7 @@ const API_ROUTES = [
   ["POST", "/api/v1/export/encrypted", handleExportDataEncrypted],
   ["POST", "/api/v1/import/encrypted", handleImportDataEncrypted],
   ["POST", "/api/logout", handleLogout],
+  ["POST", "/api/me/revoke-clients", handleRevokeClients],
   ["POST", "/api/session/close-soon", handleCloseSoon],
   ["GET", "/api/me", handleMe],
   ["GET", "/api/app-data", handleAppData],
@@ -169,6 +173,16 @@ export default {
       if (method === "GET" && path === "/") {
         const nonce = randomHex(16);
         return html(appHtml(env, nonce), nonce);
+      }
+
+      if (method === "GET" && path === "/fonts/silkscreen-5.3.1.woff2") {
+        return new Response(Uint8Array.from(atob(SILKSCREEN), (c) => c.charCodeAt(0)), {
+          headers: {
+            ...commonSecurityHeaders(),
+            "Content-Type": "font/woff2",
+            "Cache-Control": "public, max-age=31536000, immutable",
+          },
+        });
       }
 
       const route = findApiRoute(method, path);
@@ -277,28 +291,49 @@ async function handleBootstrap(request, env) {
 }
 
 async function handleLogin(request, env) {
+  const result = await authenticatePassword(request, env, await parseJson(request));
+  return result.error || webSignIn(request, env, result.user);
+}
+
+async function checkTurnstile(request, env, body) {
+  if (!hasTurnstileSecret(env)) return null;
+  const ts = await verifyTurnstileToken(String(body.turnstileToken || ""), clientIp(request), env, request);
+  return ts.ok ? null : json({ error: "Turnstile verification failed" }, 400);
+}
+
+async function handleRevokeClients(request, env) {
+  const auth = await requireWebSession(request, env);
+  if (!auth.ok) return auth.response;
   const body = await parseJson(request);
+  const error = await confirmAccountPassword(request, env, auth.user, body?.confirmPassword);
+  if (error) return error;
+  await env.DB.prepare("DELETE FROM api_sessions WHERE user_id = ?").bind(auth.user.id).run();
+  return json({ ok: true });
+}
+
+async function confirmAccountPassword(request, env, user, password) {
+  const risk = await applyLoginRiskControl(request, env, user.username);
+  if (risk.blocked) return json({ error: "Too many attempts", retryAfterSeconds: risk.retryAfterSeconds }, 429);
+  const row = await env.DB.prepare("SELECT password_hash, password_salt FROM users WHERE id = ?").bind(user.id).first();
+  if (!row || typeof password !== "string" || !validPasswordLength(password) ||
+      !await verifyPassword(password, row.password_salt, row.password_hash)) {
+    return json({ error: "Password confirmation required" }, 401);
+  }
+  await clearLoginRiskControl(request, env, user.username);
+  return null;
+}
+
+async function authenticatePassword(request, env, body) {
   const username = normalizeUsername(body.username);
   const password = String(body.password || "");
-  const turnstileToken = String(body.turnstileToken || "");
   const risk = await applyLoginRiskControl(request, env, username);
   if (risk.blocked) {
-    return json(
-      {
-        error: "Too many login attempts. Temporarily locked.",
-        retryAfterSeconds: risk.retryAfterSeconds,
-      },
-      429
-    );
+    return { error: json({ error: "Too many login attempts. Temporarily locked.", retryAfterSeconds: risk.retryAfterSeconds }, 429) };
   }
-  if (!username || !password) return json({ error: "Username and password are required" }, 400);
-  if (!validPasswordLength(password)) return json({ error: "Invalid credentials" }, 401);
-  if (hasTurnstileSecret(env)) {
-    const ts = await verifyTurnstileToken(turnstileToken, clientIp(request), env, request);
-    if (!ts.ok) {
-      return json({ error: "Turnstile verification failed" }, 400);
-    }
-  }
+  if (!username || !password) return { error: json({ error: "Username and password are required" }, 400) };
+  if (!validPasswordLength(password)) return { error: json({ error: "Invalid credentials" }, 401) };
+  const error = await checkTurnstile(request, env, body);
+  if (error) return { error };
 
   const row = await env.DB.prepare(
     "SELECT id, username, role, password_hash, password_salt FROM users WHERE username = ?"
@@ -308,24 +343,21 @@ async function handleLogin(request, env) {
   if (!row) {
     // N-01 fix: run dummy PBKDF2 to eliminate timing side-channel
     await verifyPasswordDetailed(password, FAKE_PASSWORD_SALT, FAKE_PASSWORD_HASH);
-    return json({ error: "Invalid credentials" }, 401);
+    return { error: json({ error: "Invalid credentials" }, 401) };
   }
 
   const passwordCheck = await verifyPasswordDetailed(password, row.password_salt, row.password_hash);
-  if (!passwordCheck.ok) return json({ error: "Invalid credentials" }, 401);
+  if (!passwordCheck.ok) return { error: json({ error: "Invalid credentials" }, 401) };
   if (passwordCheck.needsRehash) {
     await upgradePasswordHash(env, row.id, password).catch(() => {});
   }
   await clearLoginRiskControl(request, env, username).catch(() => {});
-  await revokePresentedWebSession(request, env);
-  // F-05: session fixation prevention 鈥?old session revoked, new random token generated below.
+  return { user: { id: row.id, username: row.username, role: row.role } };
+}
 
-  const { cookie } = await createSession(env, row.id);
-  return json(
-    { ok: true, user: { id: row.id, username: row.username, role: row.role } },
-    200,
-    { "set-cookie": cookie }
-  );
+async function webSignIn(request, env, user) {
+  const { cookie } = await regenerateWebSession(request, env, user.id);
+  return json({ ok: true, user }, 200, { "set-cookie": cookie });
 }
 
 async function handleMobileLogin(request, env) {
@@ -333,7 +365,7 @@ async function handleMobileLogin(request, env) {
 }
 
 async function handleMobileRefresh(request, env) {
-  return rotateApiSessionTokens(request, env, ANDROID_CLIENT_TYPE, { includeRefreshExpiresIn: true });
+  return rotateApiSessionTokens(request, env, ANDROID_CLIENT_TYPE);
 }
 
 async function handleMobileLogout(request, env) {
@@ -388,66 +420,20 @@ async function handleApiClientLogin(request, env) {
   const clientType = normalizeApiClientType(body.clientType || ANDROID_CLIENT_TYPE);
   if (!clientType) return json({ error: "clientType must be android or browser_extension" }, 400);
 
-  if (clientType === "browser_extension") {
-    body.clientType = EXTENSION_CLIENT_TYPE;
-    return handleExtensionLogin(withJsonBody(request, body), env);
-  }
-
-  return loginForApiClient(withJsonBody(request, body), env, ANDROID_CLIENT_TYPE);
+  return loginForApiClient(request, env, clientType, body);
 }
 
-async function loginForApiClient(request, env, clientType) {
-  const body = await parseJson(request);
-  const username = normalizeUsername(body.username);
-  const password = String(body.password || "");
-  const turnstileToken = String(body.turnstileToken || "");
-  const risk = await applyLoginRiskControl(request, env, username);
-  if (risk.blocked) {
-    return json(
-      {
-        error: "Too many login attempts. Temporarily locked.",
-        retryAfterSeconds: risk.retryAfterSeconds,
-      },
-      429
-    );
+async function loginForApiClient(request, env, clientType, input) {
+  const body = input ?? await parseJson(request);
+  const { error, user } = await authenticatePassword(request, env, body);
+  if (error) return error;
+  if (clientType === "browser_extension") {
+    const device = normalizeClientMetadata(body.deviceName, 120, "edge");
+    const version = normalizeClientMetadata(body.clientVersion, 64, "unknown");
+    clientType = `${EXTENSION_CLIENT_TYPE}:${device}:${version}`;
   }
-  if (!username || !password) return json({ error: "Username and password are required" }, 400);
-  if (!validPasswordLength(password)) return json({ error: "Invalid credentials" }, 401);
-  if (hasTurnstileSecret(env)) {
-    const ts = await verifyTurnstileToken(turnstileToken, clientIp(request), env, request);
-    if (!ts.ok) {
-      return json({ error: "Turnstile verification failed" }, 400);
-    }
-  }
-
-  const row = await env.DB.prepare(
-    "SELECT id, username, role, password_hash, password_salt FROM users WHERE username = ?"
-  )
-    .bind(username)
-    .first();
-  if (!row) {
-    await verifyPasswordDetailed(password, FAKE_PASSWORD_SALT, FAKE_PASSWORD_HASH);
-    return json({ error: "Invalid credentials" }, 401);
-  }
-
-  const passwordCheck = await verifyPasswordDetailed(password, row.password_salt, row.password_hash);
-  if (!passwordCheck.ok) return json({ error: "Invalid credentials" }, 401);
-  if (passwordCheck.needsRehash) {
-    await upgradePasswordHash(env, row.id, password).catch(() => {});
-  }
-  await clearLoginRiskControl(request, env, username).catch(() => {});
-  await revokePresentedWebSession(request, env);
-
-  const apiSession = await createApiSession(env, row.id, clientType);
-  return json({
-    ok: true,
-    user: { id: row.id, username: row.username, role: row.role },
-    accessToken: apiSession.accessToken,
-    refreshToken: apiSession.refreshToken,
-    expiresIn: apiSession.expiresIn,
-    refreshExpiresIn: API_REFRESH_TTL_SECONDS,
-    sessionId: apiSession.sessionId,
-  });
+  const session = await createApiSession(env, user.id, clientType);
+  return json({ ok: true, user, ...session, refreshExpiresIn: API_REFRESH_TTL_SECONDS });
 }
 
 async function handleApiClientRefresh(request, env) {
@@ -455,7 +441,7 @@ async function handleApiClientRefresh(request, env) {
   const clientType = normalizeApiClientType(body.clientType || ANDROID_CLIENT_TYPE);
   if (!clientType) return json({ error: "clientType must be android or browser_extension" }, 400);
   const expected = clientType === "browser_extension" ? EXTENSION_CLIENT_TYPE : ANDROID_CLIENT_TYPE;
-  return rotateApiSessionTokens(withJsonBody(request, body), env, expected, { includeRefreshExpiresIn: true });
+  return rotateApiSessionTokens(request, env, expected, body);
 }
 
 async function handleApiClientLogout(request, env) {
@@ -466,68 +452,11 @@ async function handleApiClientLogout(request, env) {
 }
 
 async function handleExtensionLogin(request, env) {
-  const body = await parseJson(request);
-  const username = normalizeUsername(body.username);
-  const password = String(body.password || "");
-  const risk = await applyLoginRiskControl(request, env, username);
-  if (risk.blocked) {
-    return json(
-      {
-        error: "Too many login attempts. Temporarily locked.",
-        retryAfterSeconds: risk.retryAfterSeconds,
-      },
-      429
-    );
-  }
-  if (!username || !password) return json({ error: "Username and password are required" }, 400);
-  if (!validPasswordLength(password)) return json({ error: "Invalid credentials" }, 401);
-
-  // F-01 fix: Turnstile verification was missing, allowing CAPTCHA bypass via extension login
-  const turnstileToken = String(body.turnstileToken || "");
-  if (hasTurnstileSecret(env)) {
-    const ts = await verifyTurnstileToken(turnstileToken, clientIp(request), env, request);
-    if (!ts.ok) {
-      return json({ error: "Turnstile verification failed" }, 400);
-    }
-  }
-
-  const row = await env.DB.prepare(
-    "SELECT id, username, role, password_hash, password_salt FROM users WHERE username = ?"
-  )
-    .bind(username)
-    .first();
-  if (!row) {
-    // N-01 fix: run dummy PBKDF2 to eliminate timing side-channel
-    await verifyPasswordDetailed(password, FAKE_PASSWORD_SALT, FAKE_PASSWORD_HASH);
-    return json({ error: "Invalid credentials" }, 401);
-  }
-
-  const passwordCheck = await verifyPasswordDetailed(password, row.password_salt, row.password_hash);
-  if (!passwordCheck.ok) return json({ error: "Invalid credentials" }, 401);
-  if (passwordCheck.needsRehash) {
-    await upgradePasswordHash(env, row.id, password).catch(() => {});
-  }
-  await clearLoginRiskControl(request, env, username).catch(() => {});
-  await revokePresentedWebSession(request, env);
-
-  const deviceName = normalizeClientMetadata(body.deviceName, 120, "edge");
-  const clientVersion = normalizeClientMetadata(body.clientVersion, 64, "unknown");
-  const clientType = `${EXTENSION_CLIENT_TYPE}:${deviceName}:${clientVersion}`;
-  const apiSession = await createApiSession(env, row.id, clientType);
-
-  return json({
-    ok: true,
-    user: { id: row.id, username: row.username, role: row.role },
-    accessToken: apiSession.accessToken,
-    refreshToken: apiSession.refreshToken,
-    expiresIn: apiSession.expiresIn,
-    refreshExpiresIn: API_REFRESH_TTL_SECONDS,
-    sessionId: apiSession.sessionId,
-  });
+  return loginForApiClient(request, env, "browser_extension");
 }
 
 async function handleExtensionRefresh(request, env) {
-  return rotateApiSessionTokens(request, env, EXTENSION_CLIENT_TYPE, { includeRefreshExpiresIn: true });
+  return rotateApiSessionTokens(request, env, EXTENSION_CLIENT_TYPE);
 }
 
 async function handleExtensionLogout(request, env) {
@@ -1558,8 +1487,8 @@ async function handleChangeMyPassword(request, env) {
   if (!currentPassword || !newPassword) {
     return json({ error: "currentPassword and newPassword are required" }, 400);
   }
-    if (!validPassword(newPassword)) {
-      return json({ error: "Invalid new password" }, 400);
+  if (!validPassword(newPassword)) {
+    return json({ error: "Invalid new password" }, 400);
   }
 
   const target = await env.DB.prepare("SELECT id, username, password_hash, password_salt FROM users WHERE id = ?")
@@ -1570,8 +1499,7 @@ async function handleChangeMyPassword(request, env) {
   const passwordCheck = await verifyPasswordDetailed(currentPassword, target.password_salt, target.password_hash);
   if (!passwordCheck.ok) return json({ error: "Invalid current password" }, 401);
 
-  await upgradePasswordHash(env, auth.user.id, newPassword);
-  await deleteUserSessions(env, auth.user.id);
+  await changePasswordAndRevoke(env, auth.user.id, newPassword);
   await clearLoginRiskForUsername(env, target.username);
 
   const headers = auth.sessionKind === "web" ? { "set-cookie": clearSessionCookie() } : {};
@@ -1599,8 +1527,7 @@ async function handleResetUserPassword(request, env) {
   const target = await env.DB.prepare("SELECT id, username FROM users WHERE id = ?").bind(id).first();
   if (!target) return json({ error: "User not found" }, 404);
 
-  await upgradePasswordHash(env, id, newPassword);
-  await deleteUserSessions(env, id);
+  await changePasswordAndRevoke(env, id, newPassword);
   await clearLoginRiskForUsername(env, target.username);
 
   return json({ ok: true });
@@ -1869,15 +1796,15 @@ async function clearLoginRiskForUsername(env, username) {
   await env.DB.prepare("DELETE FROM login_risk_control WHERE username = ?").bind(normalized).run();
 }
 
-async function deleteUserSessions(env, userId) {
-  await env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(userId).run().catch((err) => {
-    if (isMissingTableError(err, "sessions")) return;
-    throw err;
-  });
-  await env.DB.prepare("DELETE FROM api_sessions WHERE user_id = ?").bind(userId).run().catch((err) => {
-    if (isMissingTableError(err, "api_sessions")) return;
-    throw err;
-  });
+async function changePasswordAndRevoke(env, userId, password) {
+  // Commit the new password and revocations together. Transparent rehashes
+  // during sign-in use upgradePasswordHash and do not retire authenticators.
+  await env.DB.batch([
+    await passwordUpdate(env, userId, password),
+    env.DB.prepare("DELETE FROM passkeys WHERE user_id = ?").bind(userId),
+    env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(userId),
+    env.DB.prepare("DELETE FROM api_sessions WHERE user_id = ?").bind(userId),
+  ]);
 }
 
 async function applyApiRateLimit(request, env, route) {
@@ -2290,7 +2217,7 @@ async function getCurrentApiSession(request, env) {
   let row = null;
   try {
     row = await env.DB.prepare(
-      "SELECT s.id AS session_id, s.client_type, s.last_used_at, s.created_at, u.id, u.username, u.role FROM api_sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?"
+      "SELECT s.id AS session_id, s.client_type, s.last_used_at, s.created_at, s.renewed_at, u.id, u.username, u.role FROM api_sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?"
     )
       .bind(tokenHash, now)
       .first();
@@ -2298,7 +2225,7 @@ async function getCurrentApiSession(request, env) {
     if (!isMissingTableError(err, "api_sessions")) throw err;
   }
   if (!row) return null;
-  if (!isWithinAbsoluteSessionLifetime(row.created_at, API_ABSOLUTE_TTL_SECONDS, nowMs)) return null;
+  if (!isWithinAbsoluteSessionLifetime(apiLifetimeStart(row), API_ABSOLUTE_TTL_SECONDS, nowMs)) return null;
   if (shouldUpdateApiSessionLastUsed(row.last_used_at, nowMs)) {
     await env.DB.prepare("UPDATE api_sessions SET last_used_at = ? WHERE id = ?").bind(now, row.session_id).run();
   }
@@ -2362,9 +2289,8 @@ async function createSession(env, userId) {
     sessionId = normalizeDbId(row?.id);
   }
   if (sessionId) {
-    await env.DB.prepare("DELETE FROM sessions WHERE user_id = ? AND id <> ?").bind(userId, sessionId).run();
+    await env.DB.prepare("DELETE FROM sessions WHERE user_id = ? AND id < ?").bind(userId, sessionId).run();
   }
-  await deleteApiSessionsForUser(env, userId);
 
   return { cookie: sessionCookie(token, SESSION_TTL_SECONDS) };
 }
@@ -2404,6 +2330,7 @@ async function runBackgroundMaintenance(env) {
   await Promise.all([
     cleanExpiredSessions(env),
     cleanExpiredLoginRisk(env),
+    env.DB.prepare("DELETE FROM passkey_challenges WHERE expires_at <= ?").bind(Date.now()).run(),
   ]);
 }
 
@@ -2455,14 +2382,6 @@ async function updateWebSessionExpiry(env, tokenHash, expiresAt) {
   }
 }
 
-async function deleteApiSessionsForUser(env, userId) {
-  try {
-    await env.DB.prepare("DELETE FROM api_sessions WHERE user_id = ?").bind(userId).run();
-  } catch (err) {
-    if (!isMissingTableError(err, "api_sessions")) throw err;
-  }
-}
-
 async function createApiSession(env, userId, clientType) {
   const accessToken = randomHex(32);
   const refreshToken = randomHex(32);
@@ -2487,11 +2406,11 @@ async function createApiSession(env, userId, clientType) {
     )?.id
   );
   if (sessionId) {
-    await env.DB.prepare("DELETE FROM api_sessions WHERE user_id = ? AND id <> ?")
-      .bind(userId, sessionId)
-      .run();
+    // A new phone replaces the previous phone, not the Web or extension session.
+    const family = clientType === ANDROID_CLIENT_TYPE ? "client_type = ?" : "client_type <> ?";
+    await env.DB.prepare(`DELETE FROM api_sessions WHERE user_id = ? AND id < ? AND ${family}`)
+      .bind(userId, sessionId, ANDROID_CLIENT_TYPE).run();
   }
-  await env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(userId).run();
   return { accessToken, refreshToken, expiresIn: API_ACCESS_TTL_SECONDS, sessionId };
 }
 
@@ -2499,20 +2418,25 @@ function hasTurnstileSecret(env) {
   return !!String(env.TURNSTILE_SECRET_KEY || env.TURNSTILE_KEY || "");
 }
 
-async function rotateApiSessionTokens(request, env, expectedClientType, options = {}) {
-  const body = await parseJson(request);
+// Only a successful, single-use Android rotation starts another 90-day window.
+function apiLifetimeStart(row) {
+  return row.client_type === ANDROID_CLIENT_TYPE ? row.renewed_at || row.created_at : row.created_at;
+}
+
+async function rotateApiSessionTokens(request, env, expectedClientType, input) {
+  const body = input ?? await parseJson(request);
   const refreshToken = String(body.refreshToken || "").trim();
   if (!refreshToken) return json({ error: "refreshToken is required" }, 400);
 
   const refreshHash = await hashSessionToken(refreshToken, env);
   const now = nowIso();
   const row = await env.DB.prepare(
-    "SELECT s.id, s.client_type, s.created_at, s.user_id, u.username, u.role FROM api_sessions s JOIN users u ON u.id = s.user_id WHERE s.refresh_hash = ? AND s.refresh_expires_at > ?"
+    "SELECT s.id, s.client_type, s.created_at, s.renewed_at, s.user_id, u.username, u.role FROM api_sessions s JOIN users u ON u.id = s.user_id WHERE s.refresh_hash = ? AND s.refresh_expires_at > ?"
   )
     .bind(refreshHash, now)
     .first();
   if (!row) return json({ error: "Invalid refresh token" }, 401);
-  if (!isWithinAbsoluteSessionLifetime(row.created_at, API_ABSOLUTE_TTL_SECONDS)) {
+  if (!isWithinAbsoluteSessionLifetime(apiLifetimeStart(row), API_ABSOLUTE_TTL_SECONDS)) {
     return json({ error: "Refresh token expired" }, 401);
   }
 
@@ -2532,9 +2456,9 @@ async function rotateApiSessionTokens(request, env, expectedClientType, options 
   const refreshExpiresAt = new Date(nowDate.getTime() + API_REFRESH_TTL_SECONDS * 1000).toISOString();
 
   const result = await env.DB.prepare(
-    "UPDATE api_sessions SET token_hash = ?, refresh_hash = ?, expires_at = ?, refresh_expires_at = ?, last_used_at = ? WHERE id = ? AND refresh_hash = ?"
+    "UPDATE api_sessions SET token_hash = ?, refresh_hash = ?, expires_at = ?, refresh_expires_at = ?, last_used_at = ?, renewed_at = ? WHERE id = ? AND refresh_hash = ?"
   )
-    .bind(accessHash, newRefreshHash, expiresAt, refreshExpiresAt, nowDate.toISOString(), row.id, refreshHash)
+    .bind(accessHash, newRefreshHash, expiresAt, refreshExpiresAt, nowDate.toISOString(), expectedClientType === ANDROID_CLIENT_TYPE ? nowDate.toISOString() : null, row.id, refreshHash)
     .run();
   if (result.meta?.changes === 0) {
     return json({ error: "Refresh token already used" }, 409);
@@ -2547,9 +2471,8 @@ async function rotateApiSessionTokens(request, env, expectedClientType, options 
     refreshToken: newRefreshToken,
     expiresIn: API_ACCESS_TTL_SECONDS,
   };
-  if (options.includeRefreshExpiresIn) {
-    payload.refreshExpiresIn = API_REFRESH_TTL_SECONDS;
-  }
+  payload.refreshExpiresIn = API_REFRESH_TTL_SECONDS;
+  payload.sessionId = row.id;
   return json(payload);
 }
 
@@ -2634,11 +2557,14 @@ async function verifyPasswordDetailed(password, saltB64, expectedHashB64) {
   return { ok: false, needsRehash: false };
 }
 
-async function upgradePasswordHash(env, userId, password) {
+async function passwordUpdate(env, userId, password) {
   const { hashB64, saltB64 } = await hashPassword(password);
-  await env.DB.prepare("UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?")
-    .bind(encodePasswordHash(hashB64), saltB64, userId)
-    .run();
+  return env.DB.prepare("UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?")
+    .bind(encodePasswordHash(hashB64), saltB64, userId);
+}
+
+async function upgradePasswordHash(env, userId, password) {
+  await (await passwordUpdate(env, userId, password)).run();
 }
 
 const encryptionKeyCache = new Map();
@@ -3038,17 +2964,6 @@ function readBearerToken(request) {
   return match[1].trim() || null;
 }
 
-function withJsonBody(request, data) {
-  const headers = new Headers(request.headers);
-  headers.set("content-type", "application/json");
-  headers.delete("content-length");
-  return new Request(request.url, {
-    method: request.method,
-    headers,
-    body: JSON.stringify(data),
-  });
-}
-
 function sessionCookie(token, ttlSeconds) {
   return `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${ttlSeconds}`;
 }
@@ -3101,11 +3016,13 @@ function randomHex(byteLen) {
   return [...arr].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 
-async function parseJson(request) {
-  const text = await readRequestTextLimited(request, DEFAULT_JSON_BODY_MAX_BYTES);
+async function parseJson(request, maxBytes = DEFAULT_JSON_BODY_MAX_BYTES) {
+  const text = await readRequestTextLimited(request, maxBytes);
   if (!text.trim()) return {};
   try {
-    return JSON.parse(text);
+    const body = JSON.parse(text);
+    if (body === null) throw new Error("Empty body");
+    return body;
   } catch {
     throw new ApiError(400, "Invalid JSON body");
   }
@@ -3260,7 +3177,7 @@ function commonSecurityHeaders() {
     "X-Frame-Options": "DENY",
     "X-XSS-Protection": "1; mode=block",
     "Referrer-Policy": "strict-origin-when-cross-origin",
-    "Permissions-Policy": "camera=(self), clipboard-write=(self), geolocation=(), microphone=(), payment=(), usb=()",
+    "Permissions-Policy": "publickey-credentials-create=(self), publickey-credentials-get=(self), camera=(self), clipboard-write=(self), geolocation=(), microphone=(), payment=(), usb=()",
     "Cross-Origin-Opener-Policy": "same-origin",
     "Origin-Agent-Cluster": "?1",
     "X-Permitted-Cross-Domain-Policies": "none",

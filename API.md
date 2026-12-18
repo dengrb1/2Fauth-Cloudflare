@@ -9,6 +9,15 @@ This Worker keeps the existing Web UI routes and exposes stable `/api/v1` bearer
 - All timestamps in responses are seconds since the Unix epoch (UTC), unless the field name ends in `At` (ISO 8601 string).
 - Error responses use the shape `{ "error": "message" }`. Rate-limited responses additionally include `retryAfterSeconds` and a `Retry-After` header.
 
+## Web passkeys
+
+Same-origin JSON POSTs only. Use HTTPS and a stable hostname. Options return `{ id, options }`; send `{ id, credential }` to the matching verification endpoint within 120 seconds. Credentials use the browser WebAuthn JSON representation. User verification is required.
+
+- `/api/passkeys/register/options` requires a Web session and `confirmPassword`; `/api/passkeys/register/verify` requires the same session.
+- `/api/passkeys/login/options` accepts `turnstileToken` when configured. `/api/passkeys/login/verify` creates a Web cookie, not a Bearer token.
+- `/api/passkeys/list` returns the signed-in user's key IDs and timestamps for this host. `/api/passkeys/remove` accepts a numeric key ID (`id`) and `confirmPassword`.
+- `/api/me/revoke-clients` requires a Web session and `confirmPassword`; signs out phones and extensions. Password changes and resets revoke all sessions and passkeys.
+
 ## Client Authentication
 
 Requests must use **exactly one** authentication mechanism. Do not send the Web UI `__Host-session` cookie together with an `Authorization: Bearer ...` header; mixed-authentication requests are rejected with `400 Do not send both Cookie session and Authorization bearer token`.
@@ -108,7 +117,7 @@ Returns runtime API metadata for Android apps and browser extensions **before lo
 Field reference:
 
 - `auth.accessTokenExpiresIn` — access token lifetime in seconds (7 days).
-- `auth.refreshTokenExpiresIn` — refresh token lifetime in seconds (90 days). The **absolute** maximum is also 90 days; rolling refresh cannot extend it indefinitely.
+- `auth.refreshTokenExpiresIn` — refresh token lifetime in seconds (90 days). Each successful Android rotation starts a new 90-day window. Extensions retain the original 90-day absolute limit.
 - `auth.refreshTokenRotation` — always `true`. Every successful refresh issues a new refresh token and invalidates the old one.
 - `auth.turnstileRequired` — `true` when `TURNSTILE_SECRET_KEY` (or `TURNSTILE_KEY`) is set; clients must then include a valid `turnstileToken` in login.
 - `auth.turnstileSiteKey` — `TURNSTILE_SITE_KEY` (empty string when Turnstile is not configured).
@@ -162,7 +171,7 @@ For browser extensions, use `"clientType": "browser_extension"` and optionally i
 }
 ```
 
-Any existing `__Host-session` cookie for the same user is revoked. The previous `api_sessions` row is also deleted; only one API session per user is allowed at a time.
+Web, Android and browser extensions have independent sessions. A new login replaces only the previous session in the same category.
 
 ### `POST /api/v1/auth/refresh`
 

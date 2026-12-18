@@ -1,3 +1,4 @@
+import { APPEARANCE_SCRIPT } from "./appearance.js";
 import { APP_STYLES } from "./styles.js";
 import { CLIENT_SCRIPT } from "./client.js";
 
@@ -16,7 +17,19 @@ const ICONS = {
 };
 
 function brand() {
-  return `<div class="brand"><div class="brand-mark">${ICONS.shield}</div><div class="brand-copy"><strong>2FAuth</strong><span data-i18n="brandTagline">安全验证码工作台</span></div></div>`;
+  return `<div class="brand"><div class="brand-mark">${ICONS.shield}</div><div class="brand-copy"><strong>2FAuth</strong></div></div>`;
+}
+
+function appearanceControls() {
+  return `<select data-appearance="skin" aria-label="主题" data-i18n-aria-label="skin">
+    <option value="glass">Liquid Glass</option>
+    <option value="pixel" data-i18n="pixel">像素风</option>
+  </select>
+  <select data-appearance="mode" aria-label="明暗模式" data-i18n-aria-label="mode">
+    <option value="system" data-i18n="system">跟随系统</option>
+    <option value="light" data-i18n="light">浅色</option>
+    <option value="dark" data-i18n="dark">深色</option>
+  </select>`;
 }
 
 export function renderAppHtml(env, nonce) {
@@ -28,10 +41,11 @@ export function renderAppHtml(env, nonce) {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#102d30" />
+  <meta name="theme-color" content="#eff3f6" />
+  <script nonce="${nonce}">${APPEARANCE_SCRIPT}</script>
   <title>2FAuth 验证器</title>
   <style nonce="${nonce}">${APP_STYLES}</style>
-  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+  ${turnstileSiteKey ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>' : ""}
 </head>
 <body>
   <main id="authShell" class="auth-shell">
@@ -57,27 +71,26 @@ export function renderAppHtml(env, nonce) {
       </section>
 
       <section id="login" class="hidden">
-        <div class="auth-heading">
-          <h2 data-i18n="loginTitle">欢迎回来</h2>
-          <p data-i18n="loginIntro">登录以查看和管理你的验证码。</p>
-        </div>
-        <form id="loginForm" class="auth-form">
+        <form id="loginForm" class="auth-form" data-i18n-aria-label="loginAction" aria-label="登录">
           <label class="field"><span data-i18n="username">用户名</span><input id="loginUser" autocomplete="username" required data-i18n-placeholder="usernamePlaceholder" placeholder="输入用户名" /></label>
           <label class="field"><span data-i18n="password">密码</span><input id="loginPass" type="password" autocomplete="current-password" required data-i18n-placeholder="passwordPlaceholder" placeholder="输入密码" /></label>
           <div id="turnstileBox" class="hidden"></div>
           <button class="btn btn-block" type="submit" data-action="login"><span data-i18n="loginAction">登录</span></button>
+          <button id="passkeyLogin" class="btn btn-secondary btn-block" type="button" data-action="passkey-login" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="12" r="5"/><path d="M13 12h9m-2 0v4m-4-4v3"/></svg>
+            <span data-i18n="passkeyLogin"></span>
+          </button>
           <div id="loginMsg" class="muted" role="status"></div>
         </form>
       </section>
 
-      <div class="auth-footer"><span class="muted" data-i18n="localOnly">敏感数据仅发送到当前服务</span><select id="authLangSelect" aria-label="Language"><option value="zh-CN">简体中文</option><option value="en-US">English</option></select></div>
+      <div class="auth-footer">${appearanceControls()}<select id="authLangSelect" aria-label="Language"><option value="zh-CN">简体中文</option><option value="en-US">English</option></select></div>
     </section>
   </main>
 
   <div id="app" class="app-shell hidden">
     <aside class="sidebar" id="sidebar" aria-label="Main navigation">
       ${brand()}
-      <div class="nav-label" data-i18n="workspace">工作区</div>
       <nav class="nav">
         <button class="nav-item active" data-action="navigate" data-workspace="codes">${ICONS.codes}<span data-i18n="navCodes">验证码</span></button>
         <button class="nav-item" data-action="navigate" data-workspace="groups">${ICONS.groups}<span data-i18n="navGroups">分组</span></button>
@@ -94,10 +107,9 @@ export function renderAppHtml(env, nonce) {
 
     <header class="topbar">
       <button class="btn btn-secondary icon-btn mobile-menu" data-action="toggle-sidebar" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">${ICONS.menu}</button>
-      <div class="page-title"><h1 id="pageTitle">验证码</h1><p id="pageSubtitle" data-i18n="codesSubtitle">快速取用并管理动态验证码</p></div>
+      <div class="page-title"><h1 id="pageTitle">验证码</h1></div>
       <label class="topbar-search" id="globalSearchWrap">${ICONS.search}<span class="sr-only" data-i18n="search">搜索</span><input id="search" name="otp-search-filter" type="search" autocomplete="off" data-lpignore="true" data-1p-ignore="true" data-i18n-placeholder="searchPlaceholder" placeholder="搜索标签或发行方" /></label>
-      <div class="spacer"></div>
-      <button class="btn btn-primary" data-action="open-entry" aria-label="添加验证码" data-i18n-aria-label="addCode">${ICONS.plus}<span data-i18n="addCode">添加验证码</span></button>
+      <button class="btn btn-primary" id="newEntryButton" data-action="open-entry" aria-label="添加验证码" data-i18n-aria-label="addCode">${ICONS.plus}<span data-i18n="addCode">添加验证码</span></button>
     </header>
 
     <main class="main">
@@ -114,7 +126,6 @@ export function renderAppHtml(env, nonce) {
       </section>
 
       <section id="workspace-groups" class="workspace">
-        <div class="workspace-header"><div><h2 data-i18n="groupsTitle">分组</h2><p data-i18n="groupsSubtitle">用颜色和名称整理验证码。</p></div></div>
         <div class="two-col">
           <div class="panel"><div class="panel-head"><h3 data-i18n="yourGroups">你的分组</h3><span id="groupCount" class="muted"></span></div><div class="panel-body"><div id="groupsList" class="group-list"></div></div></div>
           <form id="groupForm" class="panel"><div class="panel-head"><h3 data-i18n="newGroup">新建分组</h3></div><div class="panel-body stack"><label class="field"><span data-i18n="groupName">分组名称</span><input id="gName" required maxlength="60" data-i18n-placeholder="groupNamePlaceholder" placeholder="例如：工作" /></label><label class="field"><span data-i18n="groupColor">分组颜色</span><input id="gColor" type="color" value="#0f766e" /></label><button class="btn" type="submit" data-action="create-group"><span data-i18n="createGroup">创建分组</span></button><div id="groupMsg" class="muted" role="status"></div></div></form>
@@ -122,9 +133,8 @@ export function renderAppHtml(env, nonce) {
       </section>
 
       <section id="workspace-transfer" class="workspace">
-        <div class="workspace-header"><div><h2 data-i18n="transferTitle">导入导出</h2><p data-i18n="transferSubtitle">安全迁移或备份你的验证码数据。</p></div></div>
         <div class="callout"><strong data-i18n="encryptedRecommended">推荐使用加密备份</strong><span data-i18n="encryptedRecommendedDetail">加密备份在离开浏览器前会使用你的口令保护。</span></div>
-        <div class="transfer-grid" style="margin-top:18px">
+        <div class="transfer-grid section-gap">
           <article class="panel action-card recommended"><h3 data-i18n="encryptedExport">加密导出</h3><p data-i18n="encryptedExportDetail">创建受口令保护的 JSON 备份，适合安全保存和迁移。</p><button class="btn" data-action="export-encrypted"><span data-i18n="createEncryptedBackup">创建加密备份</span></button></article>
           <article class="panel action-card"><h3 data-i18n="plaintextExport">明文导出</h3><p data-i18n="plaintextExportDetail">包含原始密钥，仅在受信环境中使用，并需要密码确认。</p><div class="row"><button class="btn btn-secondary" data-action="export-data" data-i18n="copyJson">复制 JSON</button><button class="btn btn-secondary" data-action="export-otpauth" data-i18n="downloadOtpAuth">下载 otpauth</button></div></article>
           <article class="panel action-card span-2"><h3 data-i18n="importData">导入数据</h3><p data-i18n="importDetail">支持备份 JSON、加密备份 JSON 或多行 otpauth URI。</p><div class="stack"><textarea id="importText" data-i18n-placeholder="importPlaceholder" placeholder="粘贴备份内容"></textarea><div class="row"><input id="importFile" type="file" accept=".json,.txt,text/plain,application/json" /><input id="importPassphrase" type="password" autocomplete="off" data-i18n-placeholder="backupPassphrase" placeholder="备份口令（加密导入时需要）" /></div><div class="row"><button class="btn btn-secondary" data-action="import-data" data-i18n="importJson">导入 JSON</button><button class="btn btn-secondary" data-action="import-otpauth" data-i18n="importOtpAuth">导入 otpauth</button><button class="btn" data-action="import-encrypted" data-i18n="importEncrypted">导入加密备份</button></div><div id="importMsg" class="muted" role="status"></div></div></article>
@@ -132,17 +142,30 @@ export function renderAppHtml(env, nonce) {
       </section>
 
       <section id="workspace-settings" class="workspace">
-        <div class="workspace-header"><div><h2 data-i18n="settingsTitle">账户设置</h2><p data-i18n="settingsSubtitle">管理界面偏好和账户安全。</p></div></div>
         <div class="settings-grid">
-          <div class="panel"><div class="panel-head"><h3 data-i18n="preferences">偏好设置</h3></div><div class="panel-body"><div class="setting-row"><div><h3 data-i18n="language">语言</h3><p data-i18n="languageDetail">更改整个工作台的显示语言。</p></div><select id="langSelect"><option value="zh-CN">简体中文</option><option value="en-US">English</option></select></div><div class="setting-row"><div><h3 data-i18n="autoLogout">自动退出</h3><p data-i18n="autoLogoutDetail">无操作后自动结束当前会话。</p></div><select id="autoLogoutSelect"><option value="15">15 分钟</option><option value="30">30 分钟</option><option value="60">60 分钟</option><option value="120">120 分钟</option><option value="0" data-i18n="never">从不</option></select></div></div></div>
-          <div class="panel"><div class="panel-head"><h3 data-i18n="accountSecurity">账户安全</h3></div><div class="panel-body stack"><p class="muted" data-i18n="passwordChangeDetail">修改密码后，当前会话将退出，需要重新登录。</p><button class="btn btn-secondary" data-action="change-my-password" data-i18n="changePassword">修改密码</button></div></div>
+          <div class="panel"><div class="panel-head"><h3 data-i18n="preferences">偏好设置</h3></div><div class="panel-body">
+            <div class="setting-row appearance-row">
+              <h3 data-i18n="appearance">外观</h3>
+              ${appearanceControls()}
+            </div>
+            <div class="setting-row"><div><h3 data-i18n="language">语言</h3><p data-i18n="languageDetail">更改整个工作台的显示语言。</p></div><select id="langSelect"><option value="zh-CN">简体中文</option><option value="en-US">English</option></select></div><div class="setting-row"><div><h3 data-i18n="autoLogout">自动退出</h3><p data-i18n="autoLogoutDetail">无操作后自动结束当前会话。</p></div><select id="autoLogoutSelect"><option value="15">15 分钟</option><option value="30">30 分钟</option><option value="60">60 分钟</option><option value="120">120 分钟</option><option value="0" data-i18n="never">从不</option></select></div></div></div>
+          <section class="panel passkeys">
+            <div class="panel-head"><h3 data-i18n="passkeyTitle"></h3></div>
+            <div class="panel-body stack">
+              <p class="muted" data-i18n="passkeyInfo"></p>
+              <div id="passkeyList" class="muted" aria-live="polite"></div>
+              <p id="passkeyUnsupported" class="muted" data-i18n="passkeyUnsupported" hidden></p>
+              <button class="btn" id="passkeyAdd" data-action="add-passkey" data-i18n="passkeyAdd" hidden></button>
+            </div>
+          </section>
+          <div class="panel"><div class="panel-head"><h3 data-i18n="accountSecurity">账户安全</h3></div><div class="panel-body stack"><p class="muted" data-i18n="passwordChangeDetail">修改密码后，当前会话将退出，需要重新登录。</p><button class="btn btn-secondary" data-action="change-my-password" data-i18n="changePassword">修改密码</button><button class="btn btn-secondary" data-action="revoke-clients" data-i18n="revokeClients"></button></div></div>
         </div>
       </section>
 
       <section id="workspace-admin" class="workspace">
-        <div class="workspace-header"><div><h2 data-i18n="adminTitle">用户管理</h2><p data-i18n="adminSubtitle">管理成员账户、角色和登录风控。</p></div><button class="btn" data-action="open-create-user">${ICONS.plus}<span data-i18n="createUser">创建用户</span></button></div>
+        <div class="row admin-actions"><button class="btn" data-action="open-create-user">${ICONS.plus}<span data-i18n="createUser">创建用户</span></button></div>
         <div class="panel"><div class="panel-head"><h3 data-i18n="users">用户</h3><span id="userMsg" class="muted"></span></div><div class="table-wrap"><table id="usersTable"></table></div></div>
-        <div class="panel" style="margin-top:18px"><div class="panel-head"><h3 data-i18n="riskPolicy">登录风控设置</h3></div><div class="panel-body"><form id="riskForm" class="form-grid"><label class="field"><span data-i18n="requestsPerMinute">每分钟请求阈值</span><input id="riskMaxReq" type="number" min="3" max="100" required /></label><label class="field"><span data-i18n="lockMinutes">锁定分钟数</span><input id="riskLockMin" type="number" min="1" max="1440" required /></label><div class="span-2 row"><button class="btn" type="submit" data-action="save-login-policy" data-i18n="savePolicy">保存风控设置</button><span id="riskMsg" class="muted"></span></div></form></div></div>
+        <div class="panel section-gap"><div class="panel-head"><h3 data-i18n="riskPolicy">登录风控设置</h3></div><div class="panel-body"><form id="riskForm" class="form-grid"><label class="field"><span data-i18n="requestsPerMinute">每分钟请求阈值</span><input id="riskMaxReq" type="number" min="3" max="100" required /></label><label class="field"><span data-i18n="lockMinutes">锁定分钟数</span><input id="riskLockMin" type="number" min="1" max="1440" required /></label><div class="span-2 row"><button class="btn" type="submit" data-action="save-login-policy" data-i18n="savePolicy">保存风控设置</button><span id="riskMsg" class="muted"></span></div></form></div></div>
       </section>
     </main>
   </div>
@@ -170,6 +193,7 @@ export function renderAppHtml(env, nonce) {
     <form id="actionForm" method="dialog">
       <div class="dialog-head"><div><h2 id="actionTitle">确认操作</h2><p id="actionDescription"></p></div><button class="btn btn-quiet icon-btn" type="button" data-action="cancel-dialog" aria-label="关闭" data-i18n-aria-label="close">×</button></div>
       <div id="actionFields" class="dialog-body stack"></div>
+      <div id="actionError" role="alert"></div>
       <div class="dialog-footer"><button class="btn btn-secondary" type="button" data-action="cancel-dialog" data-i18n="cancel">取消</button><button id="actionConfirm" class="btn" type="submit" data-i18n="confirm">确认</button></div>
     </form>
   </dialog>

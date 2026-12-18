@@ -1,29 +1,11 @@
+import { I18N_SCRIPT } from "./i18n.js";
+import { PASSKEY_SCRIPT } from "./passkeys.js";
+
 export const CLIENT_SCRIPT = String.raw`
 (() => {
   "use strict";
 
-  const I18N = {
-    "zh-CN": {
-      loading: "正在检查系统状态...", brandTagline: "安全验证码工作台", bootstrapTitle: "初始化管理员", bootstrapIntro: "首次使用，请创建用于管理此工作台的账户。", username: "用户名", password: "密码", usernamePlaceholder: "输入用户名", passwordPlaceholder: "输入密码", passwordRequirement: "至少 12 位，包含大小写字母、数字和符号", bootstrapToken: "初始化密钥", bootstrapTokenPlaceholder: "部署时配置的初始化密钥", bootstrapAction: "完成初始化", loginTitle: "欢迎回来", loginIntro: "登录以查看和管理你的验证码。", loginAction: "登录", localOnly: "敏感数据仅发送到当前服务",
-      workspace: "工作区", navCodes: "验证码", navGroups: "分组", navTransfer: "导入导出", navSettings: "设置", navAdmin: "用户管理", logout: "退出登录", codesSubtitle: "快速取用并管理动态验证码", search: "搜索", searchPlaceholder: "搜索标签或发行方", addCode: "添加验证码", allGroups: "全部分组", allStatuses: "全部状态", enabled: "已启用", disabled: "已停用", refresh: "刷新",
-      groupsTitle: "分组", groupsSubtitle: "用颜色和名称整理验证码。", yourGroups: "你的分组", newGroup: "新建分组", groupName: "分组名称", groupNamePlaceholder: "例如：工作", groupColor: "分组颜色", createGroup: "创建分组", transferTitle: "导入导出", transferSubtitle: "安全迁移或备份你的验证码数据。", encryptedRecommended: "推荐使用加密备份", encryptedRecommendedDetail: "加密备份在离开浏览器前会使用你的口令保护。", encryptedExport: "加密导出", encryptedExportDetail: "创建受口令保护的 JSON 备份，适合安全保存和迁移。", createEncryptedBackup: "创建加密备份", plaintextExport: "明文导出", plaintextExportDetail: "包含原始密钥，仅在受信环境中使用，并需要密码确认。", copyJson: "复制 JSON", downloadOtpAuth: "下载 otpauth", importData: "导入数据", importDetail: "支持备份 JSON、加密备份 JSON 或多行 otpauth URI。", importPlaceholder: "粘贴备份内容", backupPassphrase: "备份口令（加密导入时需要）", importJson: "导入 JSON", importOtpAuth: "导入 otpauth", importEncrypted: "导入加密备份",
-      settingsTitle: "账户设置", settingsSubtitle: "管理界面偏好和账户安全。", preferences: "偏好设置", language: "语言", languageDetail: "更改整个工作台的显示语言。", autoLogout: "自动退出", autoLogoutDetail: "无操作后自动结束当前会话。", never: "从不", accountSecurity: "账户安全", passwordChangeDetail: "修改密码后，当前会话将退出，需要重新登录。", changePassword: "修改密码", adminTitle: "用户管理", adminSubtitle: "管理成员账户、角色和登录风控。", createUser: "创建用户", users: "用户", riskPolicy: "登录风控设置", requestsPerMinute: "每分钟请求阈值", lockMinutes: "锁定分钟数", savePolicy: "保存风控设置",
-      entryDialogSubtitle: "粘贴密钥或 otpauth URI，也可以扫描二维码。", label: "标签", labelPlaceholder: "例如：GitHub", issuer: "发行方", issuerPlaceholder: "可选", secretOrUri: "密钥或 URI", secretPlaceholder: "Base32 密钥或 otpauth:// URI", group: "分组", noGroup: "不分组", scanCamera: "摄像头扫码", scanImage: "扫描图片", stopScan: "停止扫码", advancedSettings: "高级设置", otpType: "类型", algorithm: "算法", digits: "位数", period: "周期（秒）", counter: "HOTP 计数器", cancel: "取消", save: "保存", confirm: "确认",
-      systemNotInitialized: "系统尚未初始化，请先创建管理员。", pleaseLogin: "请先登录。", ready: "已就绪", adminRole: "管理员", userRole: "用户", entriesCount: "个验证码", groupsCount: "个分组", usersCount: "个用户", noEntries: "还没有验证码", noEntriesDetail: "点击“添加验证码”开始使用。", noResults: "没有匹配结果", noResultsDetail: "请调整搜索或筛选条件。", loadFailed: "加载失败", retry: "重试", noGroupsYet: "暂无分组", groupEntries: "个条目", noIssuer: "无发行方", copyCode: "复制验证码", codeCopied: "验证码已复制", copyFailed: "无法复制，请稍后重试", secondsLeft: "秒后过期", generateHotp: "生成新代码", clickGenerate: "点击生成新的 HOTP", edit: "编辑", delete: "删除", enableEntry: "启用", disableEntry: "停用", moveGroup: "移动分组", moreActions: "更多操作", reorderCode: "拖动调整验证码顺序", entrySaved: "验证码已保存", entryUpdated: "验证码已更新", entryDeleted: "验证码已删除", groupCreated: "分组已创建", groupDeleted: "分组已删除", groupUpdated: "分组已更新",
-      deleteEntryTitle: "删除验证码", deleteEntryDetail: "此操作无法撤销。确定删除这个验证码吗？", deleteGroupTitle: "删除分组", deleteGroupDetail: "分组下的验证码会保留并变为不分组。", deleteUserTitle: "删除用户", deleteUserDetail: "该用户的验证码和分组将被永久删除。", currentPassword: "当前密码", newPassword: "新密码", role: "角色", actions: "操作", setAdmin: "设为管理员", setUser: "设为普通用户", resetPassword: "重置密码", passwordChanged: "密码已修改，请重新登录。", passwordReset: "密码已重置", userCreated: "用户已创建", userDeleted: "用户已删除", roleUpdated: "角色已更新", riskPolicySaved: "风控设置已保存", createUserDetail: "创建一个可登录此工作台的新账户。", resetPasswordDetail: "为该用户设置新密码，并用你的当前密码确认。", roleChangeDetail: "更改用户角色需要输入你的当前密码。",
-      encryptedBackupTitle: "创建加密备份", encryptedBackupDetail: "设置至少 10 位的备份口令，并输入当前账户密码确认。", backupPassphraseLabel: "备份口令", plaintextExportTitle: "确认明文导出", plaintextExportWarning: "导出内容包含所有 OTP 密钥。仅在受信环境中继续。", plaintextExportDisabled: "当前部署未开启明文导出，请使用加密导出。", backupCopied: "备份已复制到剪贴板", backupDownloaded: "无法访问剪贴板，已下载备份文件", otpauthDownloaded: "otpauth 文本已下载", importDone: "导入完成", fileLoaded: "文件内容已载入", scanStarted: "摄像头扫码已启动", scanFallback: "正在使用兼容扫码模式", scanDenied: "无法访问摄像头", noQrFound: "图片中未识别到二维码", qrDetected: "二维码已识别并填入表单", invalidOtpInput: "请输入有效的 Base32 密钥或 otpauth URI", logoutTimeout: "长时间无操作，已自动退出。", turnstileRequired: "请先完成 Cloudflare Turnstile 验证。", operationFailed: "操作失败", close: "关闭", editingCode: "编辑验证码", keepSecret: "留空将保留当前密钥", loginPolicyConfirm: "保存风控设置需要输入当前密码。"
-    },
-    "en-US": {
-      loading: "Checking system status...", brandTagline: "Secure authenticator workspace", bootstrapTitle: "Initialize administrator", bootstrapIntro: "Create the administrator account for this workspace.", username: "Username", password: "Password", usernamePlaceholder: "Enter username", passwordPlaceholder: "Enter password", passwordRequirement: "At least 12 characters with upper/lowercase, number, and symbol", bootstrapToken: "Bootstrap token", bootstrapTokenPlaceholder: "Token configured during deployment", bootstrapAction: "Complete setup", loginTitle: "Welcome back", loginIntro: "Sign in to view and manage your codes.", loginAction: "Sign in", localOnly: "Sensitive data is sent only to this service",
-      workspace: "Workspace", navCodes: "Codes", navGroups: "Groups", navTransfer: "Import & export", navSettings: "Settings", navAdmin: "User management", logout: "Sign out", codesSubtitle: "Access and manage authentication codes", search: "Search", searchPlaceholder: "Search label or issuer", addCode: "Add code", allGroups: "All groups", allStatuses: "All statuses", enabled: "Enabled", disabled: "Disabled", refresh: "Refresh",
-      groupsTitle: "Groups", groupsSubtitle: "Organize codes with names and colors.", yourGroups: "Your groups", newGroup: "New group", groupName: "Group name", groupNamePlaceholder: "For example: Work", groupColor: "Group color", createGroup: "Create group", transferTitle: "Import & export", transferSubtitle: "Move or back up your authenticator data safely.", encryptedRecommended: "Encrypted backup recommended", encryptedRecommendedDetail: "Your passphrase protects the backup before it leaves the browser.", encryptedExport: "Encrypted export", encryptedExportDetail: "Create a passphrase-protected JSON backup for storage or migration.", createEncryptedBackup: "Create encrypted backup", plaintextExport: "Plaintext export", plaintextExportDetail: "Contains raw secrets and requires password confirmation.", copyJson: "Copy JSON", downloadOtpAuth: "Download otpauth", importData: "Import data", importDetail: "Supports backup JSON, encrypted JSON, or multiple otpauth URIs.", importPlaceholder: "Paste backup content", backupPassphrase: "Backup passphrase (for encrypted import)", importJson: "Import JSON", importOtpAuth: "Import otpauth", importEncrypted: "Import encrypted backup",
-      settingsTitle: "Account settings", settingsSubtitle: "Manage preferences and account security.", preferences: "Preferences", language: "Language", languageDetail: "Change the language across the workspace.", autoLogout: "Auto sign-out", autoLogoutDetail: "End the session after a period of inactivity.", never: "Never", accountSecurity: "Account security", passwordChangeDetail: "Changing your password signs out the current session.", changePassword: "Change password", adminTitle: "User management", adminSubtitle: "Manage accounts, roles, and login risk controls.", createUser: "Create user", users: "Users", riskPolicy: "Login risk controls", requestsPerMinute: "Requests per minute", lockMinutes: "Lock duration (minutes)", savePolicy: "Save risk controls",
-      entryDialogSubtitle: "Paste a secret or otpauth URI, or scan a QR code.", label: "Label", labelPlaceholder: "For example: GitHub", issuer: "Issuer", issuerPlaceholder: "Optional", secretOrUri: "Secret or URI", secretPlaceholder: "Base32 secret or otpauth:// URI", group: "Group", noGroup: "No group", scanCamera: "Scan with camera", scanImage: "Scan image", stopScan: "Stop scanning", advancedSettings: "Advanced settings", otpType: "Type", algorithm: "Algorithm", digits: "Digits", period: "Period (seconds)", counter: "HOTP counter", cancel: "Cancel", save: "Save", confirm: "Confirm",
-      systemNotInitialized: "The system has not been initialized.", pleaseLogin: "Please sign in.", ready: "Ready", adminRole: "Administrator", userRole: "User", entriesCount: "codes", groupsCount: "groups", usersCount: "users", noEntries: "No codes yet", noEntriesDetail: "Select “Add code” to get started.", noResults: "No matching results", noResultsDetail: "Adjust the search or filter settings.", loadFailed: "Unable to load", retry: "Retry", noGroupsYet: "No groups yet", groupEntries: "entries", noIssuer: "No issuer", copyCode: "Copy code", codeCopied: "Code copied", copyFailed: "Could not copy the code", secondsLeft: "seconds left", generateHotp: "Generate new code", clickGenerate: "Generate a new HOTP code", edit: "Edit", delete: "Delete", enableEntry: "Enable", disableEntry: "Disable", moveGroup: "Move to group", moreActions: "More actions", reorderCode: "Drag to reorder code", entrySaved: "Code saved", entryUpdated: "Code updated", entryDeleted: "Code deleted", groupCreated: "Group created", groupDeleted: "Group deleted", groupUpdated: "Group updated",
-      deleteEntryTitle: "Delete code", deleteEntryDetail: "This cannot be undone. Delete this authentication code?", deleteGroupTitle: "Delete group", deleteGroupDetail: "Codes in this group will be kept and become ungrouped.", deleteUserTitle: "Delete user", deleteUserDetail: "This user's codes and groups will be permanently deleted.", currentPassword: "Current password", newPassword: "New password", role: "Role", actions: "Actions", setAdmin: "Make administrator", setUser: "Make standard user", resetPassword: "Reset password", passwordChanged: "Password changed. Please sign in again.", passwordReset: "Password reset", userCreated: "User created", userDeleted: "User deleted", roleUpdated: "Role updated", riskPolicySaved: "Risk controls saved", createUserDetail: "Create a new account that can sign in to this workspace.", resetPasswordDetail: "Set a new password and confirm with your current password.", roleChangeDetail: "Changing a role requires your current password.",
-      encryptedBackupTitle: "Create encrypted backup", encryptedBackupDetail: "Set a backup passphrase of at least 10 characters and confirm your account password.", backupPassphraseLabel: "Backup passphrase", plaintextExportTitle: "Confirm plaintext export", plaintextExportWarning: "This export contains every OTP secret. Continue only in a trusted environment.", plaintextExportDisabled: "Plaintext export is disabled. Use encrypted export instead.", backupCopied: "Backup copied to clipboard", backupDownloaded: "Clipboard unavailable; the backup was downloaded", otpauthDownloaded: "otpauth text downloaded", importDone: "Import completed", fileLoaded: "File content loaded", scanStarted: "Camera scanning started", scanFallback: "Using compatible scanning mode", scanDenied: "Camera is unavailable", noQrFound: "No QR code was found in the image", qrDetected: "QR code recognized and added to the form", invalidOtpInput: "Enter a valid Base32 secret or otpauth URI", logoutTimeout: "You were signed out after inactivity.", turnstileRequired: "Complete the Cloudflare Turnstile challenge first.", operationFailed: "Operation failed", close: "Close", editingCode: "Edit code", keepSecret: "Leave blank to keep the current secret", loginPolicyConfirm: "Enter your current password to save risk controls."
-    }
-  };
+${I18N_SCRIPT}
 
   let currentLang = localStorage.getItem("ui_lang") || "zh-CN";
   let autoLogoutMinutes = Number(localStorage.getItem("auto_logout_minutes") || "30");
@@ -222,13 +204,16 @@ export const CLIENT_SCRIPT = String.raw`
     }
   }
 
-  async function submitLogin() {
+${PASSKEY_SCRIPT}
+
+  async function submitLogin(passkey = false) {
     if (TURNSTILE_SITE_KEY && !turnstileToken) throw new Error(t("turnstileRequired"));
-    const button = document.querySelector('[data-action="login"]');
+    const button = passkey ? byId("passkeyLogin") : document.querySelector('[data-action="login"]');
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
     try {
-      await api("/api/login", { method: "POST", body: JSON.stringify({ username: value("loginUser"), password: value("loginPass"), turnstileToken }) });
+      if (passkey) await usePasskey(false, { turnstileToken });
+      else await api("/api/login", { method: "POST", body: JSON.stringify({ username: value("loginUser"), password: value("loginPass"), turnstileToken }) });
       location.replace("/");
     } catch (error) {
       if (window.turnstile && turnstileWidgetId !== null) {
@@ -252,13 +237,16 @@ export const CLIENT_SCRIPT = String.raw`
   function navigate(workspace, closeDrawer) {
     if (workspace === "admin" && (!currentUser || currentUser.role !== "admin")) workspace = "codes";
     document.querySelectorAll(".workspace").forEach((section) => section.classList.toggle("active", section.id === "workspace-" + workspace));
-    document.querySelectorAll(".nav-item[data-workspace]").forEach((button) => button.classList.toggle("active", button.dataset.workspace === workspace));
-    const titles = {
-      codes: [t("navCodes"), t("codesSubtitle")], groups: [t("groupsTitle"), t("groupsSubtitle")], transfer: [t("transferTitle"), t("transferSubtitle")], settings: [t("settingsTitle"), t("settingsSubtitle")], admin: [t("adminTitle"), t("adminSubtitle")]
-    };
-    byId("pageTitle").textContent = titles[workspace][0];
-    byId("pageSubtitle").textContent = titles[workspace][1];
+    document.querySelectorAll(".nav-item[data-workspace]").forEach((button) => {
+      const active = button.dataset.workspace === workspace;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-current", active ? "page" : "false");
+    });
+    const titles = { codes: "navCodes", groups: "groupsTitle", transfer: "transferTitle", settings: "settingsTitle", admin: "adminTitle" };
+    byId("pageTitle").textContent = t(titles[workspace]);
+    byId("newEntryButton").hidden = workspace !== "codes";
     byId("globalSearchWrap").classList.toggle("hidden", workspace !== "codes");
+    if (workspace === "settings") void loadPasskeys().catch((error) => setMessage("passkeyList", error.message, true));
     if (closeDrawer !== false) setSidebarOpen(false);
   }
 
@@ -340,11 +328,21 @@ export const CLIENT_SCRIPT = String.raw`
       byId("groupsList").innerHTML = '<div class="empty-state"><h3>' + esc(t("noGroupsYet")) + "</h3></div>";
       return;
     }
+    const counts = new Map();
+    for (const { group_id } of entries) {
+      const id = Number(group_id);
+      counts.set(id, (counts.get(id) || 0) + 1);
+    }
     byId("groupsList").innerHTML = groups.map((group) => {
-      const count = entries.filter((entry) => Number(entry.group_id) === Number(group.id)).length;
+      const count = counts.get(Number(group.id)) || 0;
       const owner = currentUser && currentUser.role === "admin" && group.username ? " · " + esc(group.username) : "";
-      return '<div class="group-item"><span class="group-color" style="background:' + safeColor(group.color) + '"></span><div class="group-copy"><strong>' + esc(group.name) + "</strong><span>" + count + " " + esc(t("groupEntries")) + owner + '</span></div><button class="btn btn-quiet" data-action="delete-group" data-id="' + group.id + '">' + esc(t("delete")) + "</button></div>";
+      return '<div class="group-item"><span class="group-color" data-tint="' + safeColor(group.color) + '"></span><div class="group-copy"><strong>' + esc(group.name) + "</strong><span>" + count + " " + esc(t("groupEntries")) + owner + '</span></div><button class="btn btn-quiet" data-action="delete-group" data-id="' + group.id + '">' + esc(t("delete")) + "</button></div>";
     }).join("");
+    applyTints(byId("groupsList"));
+  }
+
+  function applyTints(root) {
+    root.querySelectorAll("[data-tint]").forEach((el) => { el.style.backgroundColor = safeColor(el.dataset.tint); });
   }
 
   function safeColor(color) {
@@ -378,6 +376,7 @@ export const CLIENT_SCRIPT = String.raw`
       return;
     }
     byId("entries").innerHTML = list.map(entryCardHtml).join("");
+    applyTints(byId("entries"));
     updateCodeTimers();
   }
 
@@ -387,26 +386,32 @@ export const CLIENT_SCRIPT = String.raw`
     const code = enabled ? (state.code || "------") : "------";
     const timing = entryTiming(entry);
     const isHotp = entry.otp_type === "hotp";
-    const groupBadge = entry.group_name ? '<span class="badge"><i class="swatch" style="background:' + safeColor(entry.group_color) + '"></i>' + esc(entry.group_name) + "</span>" : "";
+    const identity = entry.issuer && !entry.issuer.includes("@") ? entry.issuer : entry.label;
+    const action = isHotp ? "gen-hotp" : "copy-code";
+    const actionLabel = isHotp ? t("generateHotp") : t("copyCode");
+    const groupBadge = entry.group_name ? '<span class="badge"><i class="swatch" data-tint="' + safeColor(entry.group_color) + '"></i>' + esc(entry.group_name) + "</span>" : "";
     const ownerBadge = currentUser && currentUser.role === "admin" && entry.username ? '<span class="badge">' + esc(entry.username) + "</span>" : "";
     const caption = !enabled ? t("disabled") : (isHotp ? t("clickGenerate") : timing.expiresIn + " " + t("secondsLeft"));
     const groupOptions = ['<option value="">' + esc(t("noGroup")) + "</option>"].concat(groups.filter((group) => Number(group.user_id) === Number(entry.user_id)).map((group) => '<option value="' + group.id + '"' + (Number(group.id) === Number(entry.group_id) ? " selected" : "") + ">" + esc(group.name) + "</option>")).join("");
     return [
       '<article class="entry-card' + (enabled ? "" : " disabled") + '" data-entry-id="' + entry.id + '" data-enabled="' + (enabled ? "1" : "0") + '">',
-      '<div class="entry-card-head"><div class="entry-ident"><h3>' + esc(entry.label) + "</h3><p>" + esc(entry.issuer || t("noIssuer")) + "</p></div>",
+      '<div class="entry-card-head"><span class="entry-initial" aria-hidden="true">' + esc(Array.from(identity || "?")[0].toUpperCase()) + '</span><div class="entry-ident"><h3>' + esc(entry.label) + "</h3><p>" + esc(entry.issuer || t("noIssuer")) + "</p></div>",
       '<button class="drag-handle" type="button" draggable="true" data-action="reorder-entry" data-id="' + entry.id + '" aria-label="' + esc(t("reorderCode")) + '" title="' + esc(t("reorderCode")) + '">⠿</button>',
       '<div class="entry-menu-wrap"><button class="btn btn-quiet icon-btn" data-action="toggle-entry-menu" data-id="' + entry.id + '" aria-label="' + esc(t("moreActions")) + '" aria-expanded="false">•••</button>',
       '<div class="entry-menu hidden" id="entry-menu-' + entry.id + '"><button data-action="edit-entry" data-id="' + entry.id + '">' + esc(t("edit")) + "</button>",
       '<button data-action="toggle-entry" data-id="' + entry.id + '" data-enabled="' + (enabled ? "0" : "1") + '">' + esc(enabled ? t("disableEntry") : t("enableEntry")) + "</button>",
       '<label><span class="sr-only">' + esc(t("moveGroup")) + '</span><select data-action="move-entry-group" data-id="' + entry.id + '" aria-label="' + esc(t("moveGroup")) + '">' + groupOptions + "</select></label>",
       '<button class="danger" data-action="delete-entry" data-id="' + entry.id + '">' + esc(t("delete")) + "</button></div></div></div>",
-      '<div class="badges"><span class="badge">' + esc(String(entry.otp_type || "totp").toUpperCase()) + "</span>",
+      '<div class="badges">',
       !enabled ? '<span class="badge">' + esc(t("disabled")) + "</span>" : "",
-      groupBadge, ownerBadge, isHotp ? '<span class="badge">#' + Number(entry.hotp_counter || 0) + "</span>" : "", "</div>",
-      '<button class="code-button" data-action="' + (isHotp ? "gen-hotp" : "copy-code") + '" data-id="' + entry.id + '"' + (enabled ? "" : " disabled") + '><span class="code" id="c-' + entry.id + '">' + esc(code) + "</span></button>",
-      '<div class="code-caption"><span id="x-' + entry.id + '">' + esc(caption) + "</span><span>" + (isHotp ? "HOTP" : entry.period + "s") + "</span></div>",
-      '<div class="progress"><i id="p-' + entry.id + '" style="width:' + (enabled ? timing.progress : 0) + '%"></i></div>',
-      '<div class="entry-footer"><button class="btn btn-secondary" data-action="' + (isHotp ? "gen-hotp" : "copy-code") + '" data-id="' + entry.id + '"' + (enabled ? "" : " disabled") + ">" + esc(isHotp ? t("generateHotp") : t("copyCode")) + "</button></div></article>"
+      groupBadge, ownerBadge, isHotp ? '<span class="badge">HOTP #' + Number(entry.hotp_counter || 0) + "</span>" : "", "</div>",
+      '<button class="code-button" data-action="' + action + '" data-id="' + entry.id + '"' + (enabled ? "" : " disabled") + '>',
+      '<span class="code" id="c-' + entry.id + '">' + esc(code) + '</span>',
+      '<span class="code-action" aria-hidden="true">' + esc(isHotp ? actionLabel : t("copyShort")) + '</span>',
+      '<span class="sr-only">' + esc(actionLabel + " · " + entry.label) + '</span></button>',
+      '<div class="code-caption"><span id="x-' + entry.id + '">' + esc(caption) + '</span>',
+      isHotp ? "" : '<div class="progress"><i id="p-' + entry.id + '"></i></div><span>TOTP</span>',
+      '</div></article>'
     ].join("");
   }
 
@@ -629,7 +634,10 @@ export const CLIENT_SCRIPT = String.raw`
     const progress = byId("p-" + entry.id);
     if (codeElement) codeElement.textContent = enabled ? (state.code || "------") : "------";
     if (caption) caption.textContent = !enabled ? t("disabled") : (entry.otp_type === "hotp" ? t("clickGenerate") : timing.expiresIn + " " + t("secondsLeft"));
-    if (progress) progress.style.width = (enabled ? timing.progress : 0) + "%";
+    if (progress) {
+      progress.style.width = (enabled ? timing.progress : 0) + "%";
+      progress.closest(".code-caption").classList.toggle("expiring", enabled && timing.expiresIn <= 5);
+    }
   }
 
   function updateCodeTimers() {
@@ -821,6 +829,7 @@ export const CLIENT_SCRIPT = String.raw`
   function openAction(config, source) {
     dialogReturnFocus = source || document.activeElement;
     byId("actionTitle").textContent = config.title;
+    setMessage("actionError", "");
     byId("actionDescription").textContent = config.description || "";
     byId("actionFields").innerHTML = (config.fields || []).map(fieldHtml).join("");
     byId("actionConfirm").textContent = config.confirmLabel || t("confirm");
@@ -933,7 +942,7 @@ export const CLIENT_SCRIPT = String.raw`
   }
 
   function openEncryptedExport(source) {
-    openAction({ title: t("encryptedBackupTitle"), description: t("encryptedBackupDetail"), fields: [{ name: "passphrase", label: t("backupPassphraseLabel"), type: "password", minlength: 10, autocomplete: "new-password" }, { name: "confirmPassword", label: t("currentPassword"), type: "password", autocomplete: "current-password" }], onConfirm: async (data) => {
+    openAction({ title: t("encryptedBackupTitle"), description: t("encryptedBackupDetail"), fields: [{ name: "passphrase", label: t("backupPassphraseLabel"), type: "password", minlength: 12, autocomplete: "new-password" }, { name: "confirmPassword", label: t("currentPassword"), type: "password", autocomplete: "current-password" }], onConfirm: async (data) => {
       const result = await api("/api/export/encrypted", { method: "POST", body: JSON.stringify(data) }); closeAction(); await copyOrDownload(JSON.stringify(result.encrypted, null, 2), "2fauth-encrypted-backup.json");
     } }, source);
   }
@@ -1146,6 +1155,19 @@ export const CLIENT_SCRIPT = String.raw`
     const id = Number(target.dataset.id || 0);
     if (action === "bootstrap") return submitBootstrap();
     if (action === "login") return submitLogin();
+    if (action === "passkey-login") return submitLogin(true);
+    if (action === "add-passkey" || action === "remove-passkey") return managePasskey(id, target);
+    if (action === "revoke-clients") {
+      return openAction({
+        title: t("revokeClients"), description: t("revokeDetail"), danger: true,
+        fields: [{ name: "confirmPassword", label: t("currentPassword"), type: "password", autocomplete: "current-password" }],
+        onConfirm: async (data) => {
+          await api("/api/me/revoke-clients", { method: "POST", body: JSON.stringify(data) });
+          closeAction();
+          toast(t("clientsRevoked"));
+        },
+      }, target);
+    }
     if (action === "logout") return logout();
     if (action === "navigate") return navigate(target.dataset.workspace);
     if (action === "toggle-sidebar") return setSidebarOpen(!document.body.classList.contains("sidebar-open"));
@@ -1191,7 +1213,7 @@ export const CLIENT_SCRIPT = String.raw`
     }
     event.preventDefault();
     Promise.resolve(runAction(target.dataset.action, target, event)).catch((error) => {
-      if (["bootstrap", "login"].includes(target.dataset.action)) setMessage(target.dataset.action === "bootstrap" ? "bsMsg" : "loginMsg", error.message, true);
+      if (["bootstrap", "login", "passkey-login"].includes(target.dataset.action)) setMessage(target.dataset.action === "bootstrap" ? "bsMsg" : "loginMsg", error.message, true);
       else toast(error.message || t("operationFailed"), true);
     });
   });
@@ -1209,7 +1231,10 @@ export const CLIENT_SCRIPT = String.raw`
     if (event.target.id === "actionForm" && actionHandler) {
       const button = byId("actionConfirm");
       button.disabled = true;
-      Promise.resolve(actionHandler(actionValues())).catch((error) => toast(error.message, true)).finally(() => { button.disabled = false; });
+      Promise.resolve(actionHandler(actionValues())).catch((error) => {
+        if (byId("actionDialog").open) setMessage("actionError", error.message, true);
+        else toast(error.message, true);
+      }).finally(() => { button.disabled = false; });
       return;
     }
     const action = FORM_ACTIONS[event.target.id];
